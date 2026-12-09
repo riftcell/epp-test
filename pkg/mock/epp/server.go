@@ -193,7 +193,7 @@ func (s *MockEPPServer) handleConn(ctx context.Context, conn net.Conn) {
 		default:
 		}
 
-		frame, err := ReadFrame(conn)
+		frame, err := ReadFrameLimit(conn, DefaultMaxFrame)
 		if err != nil {
 			return
 		}

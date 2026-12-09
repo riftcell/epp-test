@@ -93,3 +93,71 @@ func TestRRIFramingDiffersFromEPP(t *testing.T) {
 	// If EPP frame.go is importable, EPP would give 104. This test documents the difference.
 	assert.NotEqual(t, uint32(104), rriHdr, "RRI header must NOT equal EPP header value for same payload")
 }
+
+func rriHdr(v uint32) []byte {
+	b := make([]byte, 4)
+	binary.BigEndian.PutUint32(b, v)
+	return b
+}
+
+// TestReadRRIFrameLimit verifies the configurable limit and that oversize
+// headers are rejected before any allocation.
+func TestReadRRIFrameLimit(t *testing.T) {
+	t.Run("exact boundary ok", func(t *testing.T) {
+		in := append(rriHdr(10), bytes.Repeat([]byte{'x'}, 10)...)
+		got, err := ReadRRIFrameLimit(bytes.NewReader(in), 10)
+		require.NoError(t, err)
+		assert.Len(t, got, 10)
+	})
+	t.Run("one over rejected without body", func(t *testing.T) {
+		_, err := ReadRRIFrameLimit(bytes.NewReader(rriHdr(11)), 10)
+		require.ErrorIs(t, err, ErrFrameTooLarge)
+	})
+	t.Run("0xFFFFFFFF rejected", func(t *testing.T) {
+		_, err := ReadRRIFrameLimit(bytes.NewReader(rriHdr(0xFFFFFFFF)), DefaultMaxFrame)
+		require.ErrorIs(t, err, ErrFrameTooLarge)
+	})
+	t.Run("empty rejected", func(t *testing.T) {
+		_, err := ReadRRIFrameLimit(bytes.NewReader(rriHdr(0)), 10)
+		require.Error(t, err)
+		assert.NotErrorIs(t, err, ErrFrameTooLarge)
+	})
+	t.Run("invalid limit", func(t *testing.T) {
+		_, err := ReadRRIFrameLimit(bytes.NewReader(rriHdr(1)), 0)
+		require.Error(t, err)
+	})
+	t.Run("default cap 65536/65537", func(t *testing.T) {
+		in := append(rriHdr(65536), make([]byte, 65536)...)
+		got, err := ReadRRIFrame(bytes.NewReader(in))
+		require.NoError(t, err)
+		assert.Len(t, got, 65536)
+		_, err = ReadRRIFrame(bytes.NewReader(rriHdr(65537)))
+		require.ErrorIs(t, err, ErrFrameTooLarge)
+	})
+}
+
+// FuzzReadRRIFrameLimit checks ReadRRIFrameLimit never panics and honours its limit.
+func FuzzReadRRIFrameLimit(f *testing.F) {
+	f.Add(append(rriHdr(5), []byte("hello")...), 16)
+	f.Add(rriHdr(0), 16)
+	f.Add(rriHdr(0xFFFFFFFF), 16)
+	f.Add(append(rriHdr(10), bytes.Repeat([]byte{'x'}, 10)...), 10)
+	f.Add(append(rriHdr(11), bytes.Repeat([]byte{'x'}, 11)...), 10)
+	f.Add(append(rriHdr(10), 'a', 'b'), 100)
+	f.Add([]byte{}, 16)
+	f.Fuzz(func(t *testing.T, in []byte, max int) {
+		body, err := ReadRRIFrameLimit(bytes.NewReader(in), max)
+		if err == nil {
+			require.Greater(t, max, 0)
+			require.LessOrEqual(t, len(body), max)
+			assert.Equal(t, in[4:4+len(body)], body)
+			return
+		}
+		if max > 0 && len(in) >= 4 {
+			n := uint64(binary.BigEndian.Uint32(in[:4]))
+			if n > uint64(max) {
+				assert.ErrorIs(t, err, ErrFrameTooLarge)
+			}
+		}
+	})
+}

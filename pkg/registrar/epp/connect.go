@@ -106,7 +106,7 @@ func (a *GenericEPPAdapter) dial(ctx context.Context) error {
 // requested in cfg but not advertised by the server are logged as warnings and
 // dropped from the login request (Pitfall 5: svcExtension mismatch causes code 2306).
 func (a *GenericEPPAdapter) readGreeting() error {
-	raw, err := eppframe.ReadFrame(a.conn)
+	raw, err := eppframe.ReadFrameLimit(a.conn, maxResponseFrame)
 	if err != nil {
 		return fmt.Errorf("read frame: %w", err)
 	}
@@ -196,7 +196,7 @@ func (a *GenericEPPAdapter) sendLogin(_ context.Context) error {
 		return fmt.Errorf("write login frame: %w", err)
 	}
 
-	resp, err := eppframe.ReadFrame(a.conn)
+	resp, err := eppframe.ReadFrameLimit(a.conn, maxResponseFrame)
 	if err != nil {
 		return fmt.Errorf("read login response: %w", err)
 	}

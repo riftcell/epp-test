@@ -118,3 +118,75 @@ func TestReadWriteRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+func hdrBytes(v uint32) []byte {
+	return []byte{byte(v >> 24), byte(v >> 16), byte(v >> 8), byte(v)}
+}
+
+// TestReadFrameLimitBoundary verifies the limit counts payload bytes only and
+// that oversize headers are rejected before any body is read or allocated.
+func TestReadFrameLimitBoundary(t *testing.T) {
+	t.Run("exact boundary ok", func(t *testing.T) {
+		in := append(hdrBytes(14), bytes.Repeat([]byte{'x'}, 10)...)
+		got, err := frame.ReadFrameLimit(bytes.NewReader(in), 10)
+		require.NoError(t, err)
+		assert.Len(t, got, 10)
+	})
+	t.Run("one over rejected without body", func(t *testing.T) {
+		_, err := frame.ReadFrameLimit(bytes.NewReader(hdrBytes(15)), 10)
+		require.ErrorIs(t, err, frame.ErrFrameTooLarge)
+	})
+	t.Run("0xFFFFFFFF rejected", func(t *testing.T) {
+		_, err := frame.ReadFrameLimit(bytes.NewReader(hdrBytes(0xFFFFFFFF)), frame.DefaultMaxFrame)
+		require.ErrorIs(t, err, frame.ErrFrameTooLarge)
+	})
+	t.Run("header below 4 is invalid not too-large", func(t *testing.T) {
+		for v := uint32(0); v < 4; v++ {
+			_, err := frame.ReadFrameLimit(bytes.NewReader(hdrBytes(v)), 10)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, frame.ErrFrameTooLarge)
+		}
+	})
+	t.Run("header 4 is empty payload", func(t *testing.T) {
+		got, err := frame.ReadFrameLimit(bytes.NewReader(hdrBytes(4)), 10)
+		require.NoError(t, err)
+		assert.Empty(t, got)
+	})
+	t.Run("invalid limit", func(t *testing.T) {
+		for _, m := range []int{0, -1} {
+			_, err := frame.ReadFrameLimit(bytes.NewReader(hdrBytes(4)), m)
+			require.Error(t, err)
+		}
+	})
+}
+
+// FuzzReadFrameLimit checks ReadFrameLimit never panics and honours its limit.
+func FuzzReadFrameLimit(f *testing.F) {
+	valid := append(hdrBytes(9), []byte("hello")...)
+	f.Add(valid, 16)
+	f.Add(hdrBytes(4), 16)
+	for v := uint32(0); v < 4; v++ {
+		f.Add(hdrBytes(v), 16)
+	}
+	f.Add(hdrBytes(0xFFFFFFFF), 16)
+	f.Add(append(hdrBytes(14), bytes.Repeat([]byte{'x'}, 10)...), 10)
+	f.Add(append(hdrBytes(15), bytes.Repeat([]byte{'x'}, 11)...), 10)
+	f.Add(append(hdrBytes(20), 'a', 'b'), 100)
+	f.Add([]byte{}, 16)
+	f.Fuzz(func(t *testing.T, in []byte, max int) {
+		body, err := frame.ReadFrameLimit(bytes.NewReader(in), max)
+		if err == nil {
+			require.Greater(t, max, 0)
+			require.LessOrEqual(t, len(body), max)
+			require.GreaterOrEqual(t, len(in), 4+len(body))
+			assert.Equal(t, in[4:4+len(body)], body)
+			return
+		}
+		if max > 0 && len(in) >= 4 {
+			total := uint64(in[0])<<24 | uint64(in[1])<<16 | uint64(in[2])<<8 | uint64(in[3])
+			if total >= 4 && total-4 > uint64(max) {
+				assert.ErrorIs(t, err, frame.ErrFrameTooLarge)
+			}
+		}
+	})
+}

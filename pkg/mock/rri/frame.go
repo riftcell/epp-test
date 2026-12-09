@@ -2,11 +2,20 @@ package rri
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
 
 const rriHeaderLen = 4
+
+// ErrFrameTooLarge is returned (wrapped) when a frame header announces a
+// payload larger than the configured limit.
+var ErrFrameTooLarge = errors.New("rri: frame exceeds maximum size")
+
+// DefaultMaxFrame is the default maximum RRI payload size in bytes. It matches
+// the hard cap shipped in earlier releases; DENIC RRI messages are a few KiB.
+const DefaultMaxFrame = 65536
 
 // ReadRRIFrame reads one RRI frame from r.
 //
@@ -17,6 +26,16 @@ const rriHeaderLen = 4
 // This is the INVERSE of EPP RFC 5734 framing (which includes the header in the count).
 // Do not reuse ReadFrame from pkg/mock/epp — the semantics differ by exactly 4 bytes.
 func ReadRRIFrame(r io.Reader) ([]byte, error) {
+	return ReadRRIFrameLimit(r, DefaultMaxFrame)
+}
+
+// ReadRRIFrameLimit is like ReadRRIFrame but with a caller-chosen maximum
+// payload size. Oversize headers are rejected before any allocation and wrap
+// ErrFrameTooLarge. maxPayload must be positive.
+func ReadRRIFrameLimit(r io.Reader, maxPayload int) ([]byte, error) {
+	if maxPayload <= 0 {
+		return nil, fmt.Errorf("rri: invalid frame limit %d (must be > 0)", maxPayload)
+	}
 	var hdr [rriHeaderLen]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return nil, fmt.Errorf("rri: read frame header: %w", err)
@@ -26,8 +45,8 @@ func ReadRRIFrame(r io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("rri: empty message (header=0)")
 	}
 	// Guard against absurdly large messages that could exhaust memory.
-	if payloadLen > 65536 {
-		return nil, fmt.Errorf("rri: message too large: %d bytes (max 65536)", payloadLen)
+	if uint64(payloadLen) > uint64(maxPayload) {
+		return nil, fmt.Errorf("%w: %d bytes (max %d)", ErrFrameTooLarge, payloadLen, maxPayload)
 	}
 	body := make([]byte, payloadLen)
 	if _, err := io.ReadFull(r, body); err != nil {

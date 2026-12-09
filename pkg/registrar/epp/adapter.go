@@ -19,6 +19,13 @@ import (
 
 // Compile-time assertion: GenericEPPAdapter must implement registrar.Registrar.
 // This causes a build failure if any method is missing or has the wrong signature.
+// maxResponseFrame caps server response frames read by the client. Defence in
+// depth: a misconfigured or hostile endpoint (or a mock running the
+// length_overflow fault) must not force a multi-GiB allocation in the test
+// process. 16 MiB is roughly 100x the largest realistic EPP response (big
+// poll/info), so valid traffic is unaffected.
+const maxResponseFrame = 16 << 20
+
 var _ registrar.Registrar = (*GenericEPPAdapter)(nil)
 
 // GenericEPPAdapter is the persistent-TLS-connection EPP client shared by all four
@@ -147,7 +154,7 @@ func (a *GenericEPPAdapter) Logout(_ context.Context) error {
 	}
 
 	// Read the logout response (server sends 1500 on success).
-	resp, err := eppframe.ReadFrame(a.conn)
+	resp, err := eppframe.ReadFrameLimit(a.conn, maxResponseFrame)
 	if err != nil {
 		return fmt.Errorf("epp: logout: read response: %w", err)
 	}
@@ -183,7 +190,7 @@ func (a *GenericEPPAdapter) Ping(ctx context.Context) error {
 		if err := eppframe.WriteFrame(conn, hello); err != nil {
 			return fmt.Errorf("write hello: %w", err)
 		}
-		if _, err := eppframe.ReadFrame(conn); err != nil {
+		if _, err := eppframe.ReadFrameLimit(conn, maxResponseFrame); err != nil {
 			return fmt.Errorf("read greeting: %w", err)
 		}
 		return nil
@@ -212,7 +219,7 @@ func sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope) (*eppxml.EPPEnvelope,
 		return nil, fmt.Errorf("write frame: %w", err)
 	}
 
-	resp, err := eppframe.ReadFrame(conn)
+	resp, err := eppframe.ReadFrameLimit(conn, maxResponseFrame)
 	if err != nil {
 		return nil, fmt.Errorf("read frame: %w", err)
 	}
