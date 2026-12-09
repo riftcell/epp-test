@@ -65,7 +65,11 @@ Both protocols use a 4-byte big-endian length header, but EPP counts it (total =
 
 ## Tags
 
-`latest` follows the newest release. Pin a version with a tag such as `v1.1.1`.
+`latest` follows the newest release. Pin a version with a tag such as `v1.2.1`.
+
+## CI
+
+GitHub Actions `services:` and GitLab CI snippets: https://github.com/riftcell/epp-test/blob/main/docs/how-to-docker-mock.md#github-actions
 
 ## Links
 

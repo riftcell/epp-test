@@ -2,6 +2,9 @@
 # requires OT&E credentials and network access to real registrar sandboxes,
 # so it is deliberately excluded from this workflow — run it locally or in a
 # separate credentialed pipeline (see README.md for the local command).
+# The docker-mock-services job pulls the public riftcell/epp-mock image (network
+# required) and is the executable proof of the service-container snippet in
+# README.md and docs/how-to-docker-mock.md.
 name: CI
 
 on:
@@ -85,3 +88,44 @@ jobs:
           echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
 
       - run: make govulncheck
+
+  docker-mock-services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      epp-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7700:7700"]
+      rri-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7701:7701"]
+        options: --entrypoint /mock-rri-server
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait for the mock servers
+        run: |
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7700) 2>/dev/null; do sleep 1; done'
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7701) 2>/dev/null; do sleep 1; done'
+
+      - name: EPP greeting over TLS
+        run: |
+          set -euo pipefail
+          out=$( (sleep 3) | timeout 10 openssl s_client -connect 127.0.0.1:7700 -quiet 2>/dev/null | head -c 8192 | tr -d '\0' ) || true
+          echo "$out"
+          echo "$out" | grep -q '<greeting'
+
+      - name: PHP EPP example
+        run: |
+          set -euo pipefail
+          php docs/examples/php/epp.php | tee epp.out
+          grep -q '^greeting: ok' epp.out
+          grep -q '^login: 1000' epp.out
+          grep -q '^logout: 1500' epp.out
+
+      - name: PHP RRI example
+        run: |
+          set -euo pipefail
+          php docs/examples/php/rri.php | tee rri.out
+          grep -q '^login: success' rri.out
+          grep -q '^logout: success' rri.out

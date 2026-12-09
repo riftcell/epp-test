@@ -38,7 +38,7 @@ The server's TLS certificate is self-signed and regenerated on every start, so y
 
 ## Why
 
-There is no dedicated open-source EPP test server, so EPP client developers usually test against a registry sandbox, if they can get one. This mock EPP server lets you check offline, locally and in CI that your client gets the 4-byte length framing right (the length includes the header), completes the TLS handshake and the greeting/login/command/logout flow, and survives faults: login failures, delays, disconnects and malformed frames. It works with any language that can open a socket: PHP (for example metaregistrar/php-epp-client), Node, Python, Java, Rust and Go. A DENIC RRI mock server (plain TCP) ships in the same image.
+Few open-source EPP test servers exist, so EPP client developers usually test against a registry sandbox, if they can get one. This mock EPP server lets you check offline, locally and in CI that your client gets the 4-byte length framing right (the length includes the header), completes the TLS handshake and the greeting/login/command/logout flow, and survives faults: login failures, delays, disconnects and malformed frames. It works with any language that can open a socket: PHP (for example metaregistrar/php-epp-client), Node, Python, Java, Rust and Go. A DENIC RRI mock server (plain TCP) ships in the same image.
 
 The mock is stateless and always succeeds: info commands return no `resData` and polling is not supported. See [What the mock returns](docs/how-to-docker-mock.md#what-the-mock-returns) before relying on it for response parsing.
 
@@ -63,6 +63,35 @@ The listen address comes from an environment variable, so flags never change it:
 | `RRI_MOCK_ADDR` | `0.0.0.0:7701` | `127.0.0.1:7701` |
 
 An explicit `-addr` flag overrides the variable. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
+
+### Use in GitHub Actions
+
+Run the mock as service containers; the job reaches them on `localhost`:
+
+```yaml
+jobs:
+  epp-client-tests:
+    runs-on: ubuntu-latest
+    services:
+      epp-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7700:7700"]
+      rri-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7701:7701"]
+        options: --entrypoint /mock-rri-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the mock servers
+        run: |
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7700) 2>/dev/null; do sleep 1; done'
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7701) 2>/dev/null; do sleep 1; done'
+      - name: Run client tests
+        env: {EPP_HOST: 127.0.0.1, EPP_PORT: "7700", RRI_HOST: 127.0.0.1, RRI_PORT: "7701"}
+        run: <your test command>
+```
+
+GitHub `services:` has no `command` or `entrypoint` keys, so `options: --entrypoint /mock-rri-server` selects the RRI server. The image has no health check, so the wait step is required. See [How-To: Docker Mock](docs/how-to-docker-mock.md#github-actions) for GitLab CI and details.
 
 ## Test your own Go client
 
@@ -173,6 +202,7 @@ Every push and pull request to `main` runs the CI workflow defined in [`.github/
 | Unit tests | `make test-unit` |
 | Lint | `make lint` |
 | Vulnerability scan | `make govulncheck` |
+| Mock image services smoke test | see [docs/how-to-docker-mock.md#github-actions](docs/how-to-docker-mock.md#github-actions) (`docker run` equivalents) |
 
 CI runs only the offline `unit`-tagged suite against in-process mock servers. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
 

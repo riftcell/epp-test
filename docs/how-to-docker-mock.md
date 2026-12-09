@@ -16,7 +16,7 @@ docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:lat
 
 Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
 
-Use the tag `v1.1.1` instead of `latest` to pin a version. To build the image from source, run `make docker-mock-servers`.
+Use the tag `v1.2.1` instead of `latest` to pin a version. To build the image from source, run `make docker-mock-servers`.
 
 ### Passing Flags
 
@@ -54,6 +54,60 @@ services:
 ```
 
 These environment variables are read by your own client code, as in the PHP examples below; the mock itself ignores them.
+
+### GitHub Actions
+
+Run both mocks as service containers. The job runs on the runner host, so `localhost` works:
+
+```yaml
+jobs:
+  epp-client-tests:
+    runs-on: ubuntu-latest
+    services:
+      epp-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7700:7700"]
+      rri-mock:
+        image: riftcell/epp-mock:latest
+        ports: ["7701:7701"]
+        options: --entrypoint /mock-rri-server
+    steps:
+      - uses: actions/checkout@v4
+      - name: Wait for the mock servers
+        run: |
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7700) 2>/dev/null; do sleep 1; done'
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7701) 2>/dev/null; do sleep 1; done'
+      - name: Run client tests
+        env: {EPP_HOST: 127.0.0.1, EPP_PORT: "7700", RRI_HOST: 127.0.0.1, RRI_PORT: "7701"}
+        run: <your test command>
+```
+
+Notes:
+
+- GitHub `services:` has no `command` or `entrypoint` keys. `options:` is passed verbatim to `docker create`, so `--entrypoint /mock-rri-server` selects the RRI server. (`--network` is the documented unsupported option.)
+- Because no command arguments can be passed, fault flags and `-san` cannot be used in `services:`. For those, start the mock in a step: `docker run -d -p 7700:7700 riftcell/epp-mock:latest --login-mode=always`.
+- The image is built from `scratch` and has no `HEALTHCHECK`, so GitHub only waits until the container is running. The wait step is required.
+- The certificate is self-signed, so clients must skip verification, as the PHP examples do. No `-san` is needed on `localhost`. If the job itself uses `container:`, reach the services by service name (`epp-mock`, `rri-mock`) instead.
+- The `docker-mock-services` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs exactly this block and the PHP examples against it.
+
+### GitLab CI
+
+```yaml
+epp-client-tests:
+  image: php:8.3-cli   # your client's image
+  services:
+    - name: riftcell/epp-mock:latest
+      alias: epp-mock
+      command: ["-san", "epp-mock"]
+    - name: riftcell/epp-mock:latest
+      alias: rri-mock
+      entrypoint: ["/mock-rri-server"]
+  variables: {EPP_HOST: epp-mock, EPP_PORT: "7700", RRI_HOST: rri-mock, RRI_PORT: "7701"}
+  script:
+    - <your test command>
+```
+
+GitLab services support `entrypoint`, `command` and `alias`; the job reaches each service by its alias.
 
 ## Wire Protocol Essentials
 
