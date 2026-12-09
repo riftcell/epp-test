@@ -24,14 +24,19 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"encoding/xml"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"math/big"
 	"net"
 	"os"
 	"os/signal"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -46,7 +51,24 @@ var svTRIDCounter atomic.Int64
 const (
 	envAddr      = "EPP_MOCK_ADDR"
 	fallbackAddr = "127.0.0.1:7700"
+
+	envMaxFrame = "EPP_MOCK_MAX_FRAME"
 )
+
+// defaultMaxFrame returns the frame payload limit from envKey, or fallback when
+// the variable is unset or blank. An invalid value is an error rather than a
+// silent fallback: a misconfigured limit should fail fast, not run unbounded.
+func defaultMaxFrame(envKey string, fallback int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(envKey))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid %s=%q: must be an integer between 1 and %d", envKey, v, math.MaxInt32)
+	}
+	return n, nil
+}
 
 // defaultListenAddr returns the trimmed value of envKey when set and non-empty,
 // otherwise fallback. The env var only sets the -addr flag default, so an explicit
@@ -114,6 +136,10 @@ func loadFaultProfile(
 }
 
 func main() {
+	envLimit, err := defaultMaxFrame(envMaxFrame, frame.DefaultMaxFrame)
+	if err != nil {
+		log.Fatalf("mock-epp-server: %v", err)
+	}
 	addr := flag.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700")
 	faultProfile := flag.String("fault-profile", "", "path to YAML fault profile (flags override YAML values)")
 	connectDelay := flag.String("connect-delay", "", "sleep before TLS greeting (e.g. 2s, 500ms) [D-05]")
@@ -123,8 +149,13 @@ func main() {
 	disconnectAfter := flag.Int("disconnect-after", 0, "close after N operations, 0=disabled [D-04]")
 	malformedFrame := flag.String("malformed-frame", "", "length_overflow|invalid_xml|garbage [D-07]")
 	faultMismatch := flag.String("fault-mismatch", "", "op substring for mismatch response (e.g. domain:create) [D-08]")
+	maxFrame := flag.Int("max-frame", envLimit, "maximum frame payload in bytes; larger frames are logged and the connection closed; default from $EPP_MOCK_MAX_FRAME, else 1048576")
 	san := flag.String("san", "", "comma-separated extra cert SANs (hostnames or IPs), e.g. a Docker Compose service name")
 	flag.Parse()
+
+	if *maxFrame < 1 {
+		log.Fatalf("mock-epp-server: -max-frame must be >= 1, got %d", *maxFrame)
+	}
 
 	profile, err := loadFaultProfile(
 		*faultProfile,
@@ -157,6 +188,7 @@ func main() {
 	defer stop()
 
 	log.Printf("mock-epp-server listening on %s (TLS, no client auth)", *addr)
+	log.Printf("mock-epp-server: max frame payload %d bytes", *maxFrame)
 
 	go func() {
 		<-ctx.Done()
@@ -173,7 +205,7 @@ func main() {
 			log.Printf("mock-epp-server: accept error: %v", err)
 			continue
 		}
-		go handleConn(conn, profile)
+		go handleConn(conn, profile, *maxFrame)
 	}
 }
 
@@ -238,7 +270,9 @@ func genSelfSignedCert(extraSANs []string) (tls.Certificate, error) {
 	return tlsCert, nil
 }
 
-func handleConn(conn net.Conn, profile fault.FaultProfile) {
+// handleConn serves one client. maxFrame bounds the payload of every inbound
+// frame; a larger or malformed header is logged and the connection closed.
+func handleConn(conn net.Conn, profile fault.FaultProfile, maxFrame int) {
 	defer conn.Close() //nolint:errcheck // best-effort close in defer; connection teardown on exit, see CONVENTIONS.md §3
 
 	engine := fault.NewFaultEngine(profile)
@@ -282,8 +316,11 @@ func handleConn(conn net.Conn, profile fault.FaultProfile) {
 	}
 
 	for {
-		body, err := frame.ReadFrame(conn)
+		body, err := frame.ReadFrameLimit(conn, maxFrame)
 		if err != nil {
+			if !isQuietReadError(err) {
+				log.Printf("mock-epp-server: %s: closing connection: %v", conn.RemoteAddr(), err)
+			}
 			return
 		}
 		xmlStr := string(body)
@@ -381,6 +418,72 @@ func handleConn(conn net.Conn, profile fault.FaultProfile) {
 	}
 }
 
+// isQuietReadError reports whether a frame read error is an ordinary
+// disconnect or timeout that should not be logged.
+func isQuietReadError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+// xmlText makes raw request text safe to embed as XML character data.
+//
+// Request values arrive as raw XML text and may already hold entity references
+// such as &amp;. Decoding first keeps &amp; as &amp; instead of &amp;amp;;
+// xml.EscapeText then escapes <, >, &, quotes and \t\n\r. Plain identifiers
+// pass through byte-identical. Text that is not valid XML character data is
+// escaped as-is.
+func xmlText(raw string) string {
+	text := raw
+	dec := xml.NewDecoder(strings.NewReader("<v>" + raw + "</v>"))
+	dec.Strict = true
+	var sb strings.Builder
+	ok := true
+	depth := 0
+	for {
+		tok, err := dec.Token()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			ok = false
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+			if depth > 1 {
+				ok = false
+			}
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			sb.Write(t)
+		}
+		if !ok {
+			break
+		}
+	}
+	if ok {
+		text = sb.String()
+	}
+	var out strings.Builder
+	if err := xml.EscapeText(&out, []byte(text)); err != nil {
+		return ""
+	}
+	return out.String()
+}
+
+// clTRIDElem renders the clTRID element, or "" when clTRID is empty.
+func clTRIDElem(clTRID string) string {
+	if clTRID == "" {
+		return ""
+	}
+	return "<clTRID>" + xmlText(clTRID) + "</clTRID>"
+}
+
 // greeting returns a minimal but well-formed EPP greeting frame body.
 func greeting() []byte {
 	return []byte(fmt.Sprintf(
@@ -429,10 +532,6 @@ func resp2000() []byte {
 // buildResp constructs a standard EPP response envelope.
 func buildResp(code int, msg, clTRID string) []byte {
 	n := svTRIDCounter.Add(1)
-	clTRIDElem := ""
-	if clTRID != "" {
-		clTRIDElem = fmt.Sprintf("<clTRID>%s</clTRID>", clTRID)
-	}
 	return []byte(fmt.Sprintf(
 		`<?xml version="1.0" encoding="UTF-8" standalone="no"?>`+
 			`<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">`+
@@ -441,7 +540,7 @@ func buildResp(code int, msg, clTRID string) []byte {
 			`<trID>%s<svTRID>mock-%d</svTRID></trID>`+
 			`</response>`+
 			`</epp>`,
-		code, msg, clTRIDElem, n,
+		code, msg, clTRIDElem(clTRID), n,
 	))
 }
 
@@ -449,10 +548,6 @@ func buildResp(code int, msg, clTRID string) []byte {
 // "mismatch-sentinel.example" instead of the requested domain (D-08).
 func domainMismatchCreDataResp(clTRID string) []byte {
 	n := svTRIDCounter.Add(1)
-	clTRIDElem := ""
-	if clTRID != "" {
-		clTRIDElem = fmt.Sprintf("<clTRID>%s</clTRID>", clTRID)
-	}
 	return []byte(fmt.Sprintf(
 		`<?xml version="1.0" encoding="UTF-8" standalone="no"?>`+
 			`<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">`+
@@ -470,7 +565,7 @@ func domainMismatchCreDataResp(clTRID string) []byte {
 			`</epp>`,
 		time.Now().UTC().Format(time.RFC3339),
 		time.Now().Add(365*24*time.Hour).UTC().Format(time.RFC3339),
-		clTRIDElem, n,
+		clTRIDElem(clTRID), n,
 	))
 }
 
@@ -478,10 +573,6 @@ func domainMismatchCreDataResp(clTRID string) []byte {
 // "MISMATCH-C" instead of the requested contact ID (D-08).
 func contactMismatchCreDataResp(clTRID string) []byte {
 	n := svTRIDCounter.Add(1)
-	clTRIDElem := ""
-	if clTRID != "" {
-		clTRIDElem = fmt.Sprintf("<clTRID>%s</clTRID>", clTRID)
-	}
 	return []byte(fmt.Sprintf(
 		`<?xml version="1.0" encoding="UTF-8" standalone="no"?>`+
 			`<epp xmlns="urn:ietf:params:xml:ns:epp-1.0">`+
@@ -497,7 +588,7 @@ func contactMismatchCreDataResp(clTRID string) []byte {
 			`</response>`+
 			`</epp>`,
 		time.Now().UTC().Format(time.RFC3339),
-		clTRIDElem, n,
+		clTRIDElem(clTRID), n,
 	))
 }
 
@@ -513,7 +604,7 @@ func domainCheckResp(xmlStr string) []byte {
 	for _, name := range names {
 		fmt.Fprintf(&cdItems,
 			`<domain:cd><domain:name avail="1">%s</domain:name></domain:cd>`,
-			name,
+			xmlText(name),
 		)
 	}
 

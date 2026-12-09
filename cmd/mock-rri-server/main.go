@@ -16,12 +16,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -36,7 +40,24 @@ var stidCounter atomic.Int64
 const (
 	envAddr      = "RRI_MOCK_ADDR"
 	fallbackAddr = "127.0.0.1:7701"
+
+	envMaxFrame = "RRI_MOCK_MAX_FRAME"
 )
+
+// defaultMaxFrame returns the frame payload limit from envKey, or fallback when
+// the variable is unset or blank. An invalid value is an error rather than a
+// silent fallback: a misconfigured limit should fail fast, not run unbounded.
+func defaultMaxFrame(envKey string, fallback int) (int, error) {
+	v := strings.TrimSpace(os.Getenv(envKey))
+	if v == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 1 || n > math.MaxInt32 {
+		return 0, fmt.Errorf("invalid %s=%q: must be an integer between 1 and %d", envKey, v, math.MaxInt32)
+	}
+	return n, nil
+}
 
 // defaultListenAddr returns the trimmed value of envKey when set and non-empty,
 // otherwise fallback. The env var only sets the -addr flag default, so an explicit
@@ -83,6 +104,10 @@ func loadFaultProfile(
 }
 
 func main() {
+	envLimit, err := defaultMaxFrame(envMaxFrame, rri.DefaultMaxFrame)
+	if err != nil {
+		log.Fatalf("mock-rri-server: %v", err)
+	}
 	addr := flag.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $RRI_MOCK_ADDR, else 127.0.0.1:7701")
 	faultProfile := flag.String("fault-profile", "", "path to YAML fault profile (flags override YAML values)")
 	connectDelay := flag.String("connect-delay", "", "sleep before first frame read (e.g. 2s, 500ms) [D-05]")
@@ -90,7 +115,12 @@ func main() {
 	loginFailCount := flag.Int("login-fail-count", 0, "login failures before allow in flap mode [D-03]")
 	responseDelay := flag.String("response-delay", "", "global response delay (e.g. 100ms) [D-06]")
 	disconnectAfter := flag.Int("disconnect-after", 0, "close after N operations, 0=disabled [D-04]")
+	maxFrame := flag.Int("max-frame", envLimit, "maximum frame payload in bytes; larger frames are logged and the connection closed; default from $RRI_MOCK_MAX_FRAME, else 65536")
 	flag.Parse()
+
+	if *maxFrame < 1 {
+		log.Fatalf("mock-rri-server: -max-frame must be >= 1, got %d", *maxFrame)
+	}
 
 	profile, err := loadFaultProfile(
 		*faultProfile,
@@ -111,6 +141,7 @@ func main() {
 	defer stop()
 
 	log.Printf("mock-rri-server listening on %s", *addr)
+	log.Printf("mock-rri-server: max frame payload %d bytes", *maxFrame)
 
 	go func() {
 		<-ctx.Done()
@@ -127,11 +158,13 @@ func main() {
 			log.Printf("mock-rri-server: accept error: %v", err)
 			continue
 		}
-		go handleConn(conn, profile)
+		go handleConn(conn, profile, *maxFrame)
 	}
 }
 
-func handleConn(conn net.Conn, profile fault.FaultProfile) {
+// handleConn serves one client. maxFrame bounds the payload of every inbound
+// frame; a larger or malformed header is logged and the connection closed.
+func handleConn(conn net.Conn, profile fault.FaultProfile, maxFrame int) {
 	defer conn.Close() //nolint:errcheck // best-effort close in defer; connection teardown on exit, see CONVENTIONS.md §3
 
 	engine := fault.NewFaultEngine(profile)
@@ -156,15 +189,18 @@ func handleConn(conn net.Conn, profile fault.FaultProfile) {
 	loggedIn := false
 
 	for {
-		frameBytes, err := rri.ReadRRIFrame(conn)
+		frameBytes, err := rri.ReadRRIFrameLimit(conn, maxFrame)
 		if err != nil {
+			if !isQuietReadError(err) {
+				log.Printf("mock-rri-server: %s: closing connection: %v", conn.RemoteAddr(), err)
+			}
 			return
 		}
 
 		fields := rri.ParseKV(string(frameBytes))
 		// ParseKV lowercases all keys; look up "action" in lowercase.
 		action := strings.ToUpper(firstAction(fields))
-		log.Printf("rri <- %s", action)
+		log.Printf("rri <- %q", action)
 
 		switch action {
 		case "LOGIN":
@@ -221,7 +257,18 @@ func handleConn(conn net.Conn, profile fault.FaultProfile) {
 	}
 }
 
+// isQuietReadError reports whether a frame read error is an ordinary
+// disconnect or timeout that should not be logged.
+func isQuietReadError(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
 // successResp builds a KV-format RRI success response with a unique STID.
+// Responses never echo request values, so no escaping is needed here.
 // Format matches pkg/mock/rri buildSuccessResponse: RESULT and STID keys.
 func successResp() []byte {
 	n := stidCounter.Add(1)
