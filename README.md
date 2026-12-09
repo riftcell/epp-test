@@ -111,7 +111,7 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Release tags for it are prefixed `testcontainers/eppmock/vX.Y.Z`; it is not tagged yet.
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the first is `testcontainers/eppmock/v0.1.0`.
 
 ## Test your own Go client
 
@@ -225,7 +225,7 @@ Every push and pull request to `main` runs the CI workflow defined in [`.github/
 | Testcontainers module tests | `make test-testcontainers` |
 | Mock image services smoke test | see [docs/how-to-docker-mock.md#github-actions](docs/how-to-docker-mock.md#github-actions) (`docker run` equivalents) |
 
-CI runs only the offline `unit`-tagged suite against in-process mock servers. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
+CI runs the offline `unit`-tagged suite against in-process mock servers, plus two Docker jobs: a smoke test of the published `riftcell/epp-mock` image as GitHub Actions service containers, and the Testcontainers module tests. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
 
 Unit test reports (`junit.xml`, `report.json`, `report.txt`, `report.html`) are uploaded as the `unit-test-reports` artifact on every run, including failures.
 
