@@ -41,15 +41,22 @@ CMD ["go", "test", "-tags", "unit", "-count=1", "-v", "./..."]
 
 # Stage 3: mock-servers — standalone mock EPP (TLS :7700) and RRI (:7701) servers.
 # Build with `--target mock-servers`. Defaults to the EPP server; override the
-# entrypoint with /mock-rri-server for RRI. Binds 0.0.0.0 so other containers can reach it.
+# entrypoint with /mock-rri-server for RRI. The listen address comes from the
+# *_MOCK_ADDR env vars (0.0.0.0 here) so fault flags can be appended without -addr.
 FROM scratch AS mock-servers
+
+LABEL org.opencontainers.image.source="https://github.com/riftcell/epp-test" \
+      org.opencontainers.image.description="Local mock EPP server (TLS, RFC 5730/5734) and DENIC RRI mock server for testing EPP clients in any language" \
+      org.opencontainers.image.licenses="MIT" \
+      org.opencontainers.image.title="epp-mock"
 
 COPY --from=builder /mock-epp-server /mock-epp-server
 COPY --from=builder /mock-rri-server /mock-rri-server
 
+ENV EPP_MOCK_ADDR=0.0.0.0:7700 RRI_MOCK_ADDR=0.0.0.0:7701
+
 EXPOSE 7700 7701
 ENTRYPOINT ["/mock-epp-server"]
-CMD ["-addr", "0.0.0.0:7700"]
 
 # Stage 4: runtime (default target, must stay last) — scratch means zero OS overhead, truly static binary.
 # No shell, no libc, no Go toolchain at runtime (CICD-01 / INFRA-03).

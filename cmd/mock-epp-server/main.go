@@ -10,6 +10,9 @@
 //	go run ./cmd/mock-epp-server
 //	go run ./cmd/mock-epp-server -addr 0.0.0.0:7700
 //	go run ./cmd/mock-epp-server -addr 0.0.0.0:7700 -san mock-epp
+//
+// The default listen address can also be set with the EPP_MOCK_ADDR environment
+// variable (the Docker image sets it to 0.0.0.0:7700); -addr overrides it.
 package main
 
 import (
@@ -39,6 +42,22 @@ import (
 )
 
 var svTRIDCounter atomic.Int64
+
+const (
+	envAddr      = "EPP_MOCK_ADDR"
+	fallbackAddr = "127.0.0.1:7700"
+)
+
+// defaultListenAddr returns the trimmed value of envKey when set and non-empty,
+// otherwise fallback. The env var only sets the -addr flag default, so an explicit
+// -addr still wins. The Docker image sets it to 0.0.0.0 so that passing only fault
+// flags does not silently bind container loopback.
+func defaultListenAddr(envKey, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // EPP command elements may carry any namespace prefix (<login>, <epp:login>, ...),
 // so match on the local name rather than a literal tag.
@@ -95,7 +114,7 @@ func loadFaultProfile(
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:7700", "TCP address to listen on (host:port)")
+	addr := flag.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700")
 	faultProfile := flag.String("fault-profile", "", "path to YAML fault profile (flags override YAML values)")
 	connectDelay := flag.String("connect-delay", "", "sleep before TLS greeting (e.g. 2s, 500ms) [D-05]")
 	loginMode := flag.String("login-mode", "", "login fault: always|flap|hang|disconnect [D-03]")

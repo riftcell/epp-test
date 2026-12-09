@@ -9,6 +9,9 @@
 //
 //	go run ./cmd/mock-rri-server
 //	go run ./cmd/mock-rri-server -addr 0.0.0.0:7701
+//
+// The default listen address can also be set with the RRI_MOCK_ADDR environment
+// variable (the Docker image sets it to 0.0.0.0:7701); -addr overrides it.
 package main
 
 import (
@@ -29,6 +32,22 @@ import (
 )
 
 var stidCounter atomic.Int64
+
+const (
+	envAddr      = "RRI_MOCK_ADDR"
+	fallbackAddr = "127.0.0.1:7701"
+)
+
+// defaultListenAddr returns the trimmed value of envKey when set and non-empty,
+// otherwise fallback. The env var only sets the -addr flag default, so an explicit
+// -addr still wins. The Docker image sets it to 0.0.0.0 so that passing only fault
+// flags does not silently bind container loopback.
+func defaultListenAddr(envKey, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
+		return v
+	}
+	return fallback
+}
 
 // loadFaultProfile loads a YAML fault profile and applies CLI flag overrides.
 // Only 6 RRI-applicable flags are handled; malformed_frame and fault_mismatch
@@ -64,7 +83,7 @@ func loadFaultProfile(
 }
 
 func main() {
-	addr := flag.String("addr", "127.0.0.1:7701", "TCP address to listen on (host:port)")
+	addr := flag.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $RRI_MOCK_ADDR, else 127.0.0.1:7701")
 	faultProfile := flag.String("fault-profile", "", "path to YAML fault profile (flags override YAML values)")
 	connectDelay := flag.String("connect-delay", "", "sleep before first frame read (e.g. 2s, 500ms) [D-05]")
 	loginMode := flag.String("login-mode", "", "login fault: always|flap|hang|disconnect [D-03]")

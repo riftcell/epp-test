@@ -91,12 +91,14 @@ docker-mock-servers:
 	docker build --target mock-servers -t riftcell/epp-mock:latest .
 
 # Run the standalone mock EPP server (TLS, 127.0.0.1:7700) for manual integration testing.
-# Use -addr to change the listen address: make mock-epp-server ARGS="-addr 0.0.0.0:7700"
+# Change the listen address with -addr (make mock-epp-server ARGS="-addr 0.0.0.0:7700")
+# or the EPP_MOCK_ADDR env var.
 mock-epp-server:
 	go run ./cmd/mock-epp-server $(ARGS)
 
 # Run the standalone mock RRI server (TCP, 127.0.0.1:7701) for manual integration testing.
-# Use -addr to change the listen address: make mock-rri-server ARGS="-addr 0.0.0.0:7701"
+# Change the listen address with -addr (make mock-rri-server ARGS="-addr 0.0.0.0:7701")
+# or the RRI_MOCK_ADDR env var.
 mock-rri-server:
 	go run ./cmd/mock-rri-server $(ARGS)
 
