@@ -2,7 +2,7 @@
 
 The standalone mock servers (`mock-epp-server` and `mock-rri-server`) support configurable fault simulation to verify that your EPP or RRI client library handles failure conditions correctly. Faults are configured via CLI flags for simple one-liner cases, or via a YAML fault profile for multi-rule scenarios — and explicitly-set CLI flags always override the corresponding YAML values (D-01).
 
-> **Using Docker?** Every `go run ./cmd/mock-epp-server` example below works with the `riftcell/epp-mock` image. Replace the `go run` prefix with `docker run --rm -p 7700:7700 riftcell/epp-mock:latest -addr 0.0.0.0:7700`, then add the flags. For RRI, use `docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest -addr 0.0.0.0:7701`. To use a YAML fault profile, mount it into the container, e.g. `-v "$PWD/fault-profile.yaml:/fault-profile.yaml:ro"`, and pass `--fault-profile=/fault-profile.yaml`. See [How-To: Docker Mock](how-to-docker-mock.md).
+> **Using Docker?** Every `go run ./cmd/mock-epp-server` example below works with the `riftcell/epp-mock` image. Replace the `go run` prefix with `docker run --rm -p 7700:7700 riftcell/epp-mock:latest`, then add the flags. For RRI, use `docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest`. To use a YAML fault profile, mount it into the container, e.g. `-v "$PWD/fault-profile.yaml:/fault-profile.yaml:ro"`, and pass `--fault-profile=/fault-profile.yaml`. See [How-To: Docker Mock](how-to-docker-mock.md).
 
 ## Quick Start
 
@@ -25,10 +25,10 @@ go run ./cmd/mock-epp-server --fault-profile=fault-profile.yaml
 
 | Flag | Server | Default | Description |
 |------|--------|---------|-------------|
-| `-addr=<host:port>` | EPP, RRI | EPP `127.0.0.1:7700`, RRI `127.0.0.1:7701` | Listen address. Use `0.0.0.0:<port>` inside Docker so the published port is reachable. |
+| `-addr=<host:port>` | EPP, RRI | EPP `127.0.0.1:7700`, RRI `127.0.0.1:7701` | Listen address. Defaults to `$EPP_MOCK_ADDR` / `$RRI_MOCK_ADDR` when set (the Docker image sets them to `0.0.0.0:<port>`). |
 | `-san=<names>` | EPP | `""` | Comma-separated extra hostnames or IPs for the self-signed certificate (always valid for `localhost` and `127.0.0.1`), e.g. a Docker Compose service name. |
 
-With the `riftcell/epp-mock` image, the default command is `-addr 0.0.0.0:7700`. Passing any arguments replaces it, so repeat `-addr` when you add fault flags.
+With the `riftcell/epp-mock` image the listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (`0.0.0.0`), so you can append fault flags without `-addr`.
 
 ### EPP Server (8 fault flags)
 

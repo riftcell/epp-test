@@ -1,31 +1,122 @@
-# EPP Test Framework
+# epp-test
 
 [![CI](https://github.com/riftcell/epp-test/actions/workflows/ci.yml/badge.svg)](https://github.com/riftcell/epp-test/actions/workflows/ci.yml)
 
-A Go test framework for EPP (Extensible Provisioning Protocol) client libraries, with first-class support for InternetX, NiCAT, EURid, and DENIC. Covers the full EPP operation surface — domains, contacts, hosts, polling — plus DENIC's proprietary text-based RRI protocol. Tests run locally against in-process mock servers and against OT&E/sandbox environments using the same test code and without any changes to configuration.
+**A local EPP test server (mock EPP server / EPP sandbox) and DENIC RRI mock for clients in any language, plus a Go conformance test framework.**
 
-**Core value:** Give EPP client developers fast, reliable, locally-runnable tests that also work against real registrar environments. Write a scenario once; run it offline against a mock server or live against an OT&E endpoint by switching a config file.
+## Try it in 30 seconds
+
+```sh
+# Start the mock EPP server (TLS) on 127.0.0.1:7700
+docker run --rm -p 7700:7700 riftcell/epp-mock
+```
+
+In another terminal, peek at the greeting with nothing but `openssl` (`tail -c +5` strips the 4-byte EPP length header):
+
+```sh
+(sleep 2) | timeout 4 openssl s_client -connect 127.0.0.1:7700 -quiet 2>/dev/null | tail -c +5
+```
+
+```xml
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><greeting><svID>Mock EPP Server</svID><svDate>2026-12-09T10:17:53Z</svDate>…</svcMenu></greeting></epp>
+```
+
+Or run a complete session (greeting, login, domain:check, logout) with the bundled PHP client:
+
+```sh
+php docs/examples/php/epp.php
+```
+
+```
+greeting: ok
+login: 1000
+check: 1000 avail=1
+logout: 1500
+```
+
+The server's TLS certificate is self-signed and regenerated on every start, so your client must skip certificate verification in tests.
+
+## Why
+
+There is no dedicated open-source EPP test server, so EPP client developers usually test against a registry sandbox, if they can get one. This mock EPP server lets you check offline, locally and in CI that your client gets the 4-byte length framing right (the length includes the header), completes the TLS handshake and the greeting/login/command/logout flow, and survives faults: login failures, delays, disconnects and malformed frames. It works with any language that can open a socket: PHP (for example metaregistrar/php-epp-client), Node, Python, Java, Rust and Go. A DENIC RRI mock server (plain TCP) ships in the same image.
+
+The mock is stateless and always succeeds: info commands return no `resData` and polling is not supported. See [What the mock returns](docs/how-to-docker-mock.md#what-the-mock-returns) before relying on it for response parsing.
 
 ## Run the Mock Server with Docker
-
-No Go needed: run the mock servers from Docker and point your EPP or RRI client (PHP, Python, Java, …) at them.
 
 ```sh
 # EPP over TLS on 127.0.0.1:7700
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest
 
 # DENIC RRI over plain TCP on 127.0.0.1:7701
-docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest -addr 0.0.0.0:7701
+docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest
 
-# With a fault flag: repeat -addr, because passing arguments replaces the default CMD
-docker run --rm -p 7700:7700 riftcell/epp-mock:latest -addr 0.0.0.0:7700 --login-mode=always
+# Fault injection: just append flags, no -addr needed
+docker run --rm -p 7700:7700 riftcell/epp-mock:latest --login-mode=always
 ```
 
-> **Note:** any arguments after the image name replace the default `-addr 0.0.0.0:7700`, so always include `-addr 0.0.0.0:<port>` when you pass flags. Without it the server listens only on the container's loopback and the published port can't be reached.
+The listen address comes from an environment variable, so flags never change it:
 
-See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
+| Variable | Image default | Bare binary default |
+| -------- | ------------- | ------------------- |
+| `EPP_MOCK_ADDR` | `0.0.0.0:7700` | `127.0.0.1:7700` |
+| `RRI_MOCK_ADDR` | `0.0.0.0:7701` | `127.0.0.1:7701` |
 
-## Quick Start
+An explicit `-addr` flag overrides the variable. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
+
+## Test your own Go client
+
+If your client is written in Go, run it against the in-process mock server inside `go test`, with no Docker. The complete, compiling example is [`examples/goclient/client_test.go`](examples/goclient/client_test.go). It is built under the `unit` tag, so `go test -tags unit ./...` keeps it from rotting. Implementing the full `registrar.Registrar` interface also lets you run the YAML conformance scenarios.
+
+```go
+// Implement the sub-interfaces you need. Implement the full registrar.Registrar
+// to run the YAML conformance scenarios via pkg/runner.
+var _ registrar.DomainChecker = (*myClient)(nil)
+
+// dial() and the CheckDomain body (domain:check XML over a framed TLS
+// connection) are in the full file.
+func (c *myClient) CheckDomain(ctx context.Context, names ...string) ([]registrar.DomainResult, error)
+
+func TestMyClientCheckDomain(t *testing.T) {
+	srv := epp_mock.NewMockEPPServer(t)
+	clientCert, err := epp_mock.GenerateClientCert(srv.CAKey, srv.CACert)
+	require.NoError(t, err)
+	tlsCfg := &tls.Config{
+		Certificates: []tls.Certificate{clientCert},
+		RootCAs:      srv.ClientPool,
+		ServerName:   "127.0.0.1",
+		MinVersion:   tls.VersionTLS12,
+	}
+
+	// The in-process mock does not auto-greet: queue the greeting, then the reply.
+	srv.InjectPoll(greetingXML)
+	srv.Expect <- checkRespXML
+
+	c, err := dial(context.Background(), srv.Addr(), tlsCfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = c.conn.Close() }) // lets the mock handler exit promptly
+
+	results, err := c.CheckDomain(context.Background(), "example.com")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.NotNil(t, results[0].Available)
+	assert.True(t, *results[0].Available)
+
+	select {
+	case frame := <-srv.Received:
+		assert.Contains(t, string(frame), "<domain:check")
+		assert.Contains(t, string(frame), "example.com")
+	case <-time.After(2 * time.Second):
+		t.Fatal("timeout waiting for the frame received by the mock")
+	}
+}
+```
+
+## Registrar adapters
+
+Adapters for InternetX, NiCAT and EURid (EPP) and DENIC (RRI) are included and verified against the in-process mocks. Verification against real OT&E/sandbox environments is pending; see [docs/TODO.md](docs/TODO.md).
+
+## Quick Start (Go framework)
 
 ```sh
 # 1. Clone the repository (or add as a Go module dependency)
@@ -51,6 +142,7 @@ go test -tags unit ./...
 | [How-To: DENIC RRI](docs/how-to-denic-rri.md) | DENIC-specific RRI operations: TRANSIT, AUTHINFO1/AUTHINFO2, info, delete |
 | [Config Reference](docs/config-reference.md) | Every `RegistrarConfig` field with env var, type, default, and validation |
 | [Architecture](docs/architecture.md) | 4-layer diagram and how to add a new registrar |
+| [Go client example](examples/goclient/client_test.go) | Compiling `DomainChecker` adapter tested against the in-process mock |
 | [Conventions](CONVENTIONS.md) | Go coding conventions for this project |
 | [Security](SECURITY.md) | Security policy and vulnerability reporting |
 | [How-To: Integration Testing](docs/how-to-integration-testing.md) | Three-tier testing strategy: in-process, standalone mock server, and real OT&E |

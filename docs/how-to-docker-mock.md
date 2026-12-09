@@ -11,7 +11,7 @@ The mock checks that your client frames messages correctly, completes the TLS ha
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest
 
 # DENIC RRI over plain TCP on port 7701
-docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest -addr 0.0.0.0:7701
+docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest
 ```
 
 Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
@@ -20,14 +20,14 @@ Use the tag `v1.1.1` instead of `latest` to pin a version. To build the image fr
 
 ### Passing Flags
 
-Any arguments after the image name **replace** the default `-addr 0.0.0.0:7700`, so always repeat `-addr`:
+Append flags directly after the image name:
 
 ```sh
 # Reject every login with code 2200
-docker run --rm -p 7700:7700 riftcell/epp-mock:latest -addr 0.0.0.0:7700 --login-mode=always
+docker run --rm -p 7700:7700 riftcell/epp-mock:latest --login-mode=always
 ```
 
-Without `-addr 0.0.0.0:…` the server listens on the container's loopback and can't be reached from outside. See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
+The listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (image defaults `0.0.0.0:7700` / `0.0.0.0:7701`), so flags never change it. An explicit `-addr` still overrides the variable. See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
 
 ### Docker Compose
 
@@ -37,12 +37,11 @@ When your client runs in another container, it reaches the mock by service name.
 services:
   mock-epp:
     image: riftcell/epp-mock:latest
-    command: ["-addr", "0.0.0.0:7700", "-san", "mock-epp"]
+    command: ["-san", "mock-epp"]
 
   mock-rri:
     image: riftcell/epp-mock:latest
     entrypoint: ["/mock-rri-server"]
-    command: ["-addr", "0.0.0.0:7701"]
 
   client-tests:
     image: your-client-under-test   # e.g. your PHP test image running phpunit

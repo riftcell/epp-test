@@ -49,7 +49,7 @@ make mock-rri-server
 
 Both servers log incoming commands to stderr and shut down cleanly on Ctrl+C or SIGTERM.
 
-Use `-addr` to change the listen address:
+Use `-addr` (or the `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` environment variable) to change the listen address:
 
 ```sh
 go run ./cmd/mock-epp-server -addr 0.0.0.0:7700
@@ -154,13 +154,12 @@ services:
     build: { context: ., target: mock-servers }
     # -san adds the service name to the self-signed cert, so clients dialing
     # "mock-epp" pass hostname verification (default SANs: localhost, 127.0.0.1).
-    command: ["-addr", "0.0.0.0:7700", "-san", "mock-epp"]
+    command: ["-san", "mock-epp"]
     ports: ["7700:7700"]
 
   mock-rri:
     build: { context: ., target: mock-servers }
     entrypoint: ["/mock-rri-server"]
-    command: ["-addr", "0.0.0.0:7701"]
     ports: ["7701:7701"]
 
   client-tests:
@@ -169,7 +168,7 @@ services:
     # Point your client at mock-epp:7700 (EPP over TLS) and mock-rri:7701 (RRI).
 ```
 
-The mock server's certificate is regenerated on every start and is self-signed, so the client must either skip verification or trust the cert obtained from the first handshake. Fault-injection flags (see [Fault Injection](#fault-injection)) can be appended to `command`, e.g. `["-addr", "0.0.0.0:7700", "-san", "mock-epp", "--login-mode=flap"]`.
+The mock server's certificate is regenerated on every start and is self-signed, so the client must either skip verification or trust the cert obtained from the first handshake. Fault-injection flags (see [Fault Injection](#fault-injection)) can be appended to `command`, e.g. `["-san", "mock-epp", "--login-mode=flap"]`.
 
 See [How-To: Docker Mock](how-to-docker-mock.md) for the wire protocol details and example client code.
 
