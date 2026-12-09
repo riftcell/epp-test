@@ -96,10 +96,10 @@ Audit results (SEC-02, 2026-06-29):
 ## Dependency Vulnerabilities
 
 **govulncheck version:** v1.9.0
-**Scan date:** 2026-10-12
-**Go version at scan:** go1.26.9
-**golang.org/x/net version at scan:** v0.60.0
-**golang.org/x/text version at scan:** v0.42.0
+**Scan date:** 2026-12-09
+**Go version at scan:** go1.26.11
+**golang.org/x/net version at scan:** v0.62.0
+**golang.org/x/text version at scan:** v0.43.0
 
 **Result: No known vulnerabilities found.**
 
@@ -136,6 +136,13 @@ GO-2026-6612, GO-2026-6611 and GO-2026-6603 (`net/http` / HTTP/2), GO-2026-6608
 (`net/textproto`), GO-2026-6607 (`crypto/tls` ECH) and GO-2026-6600 (`html/template`). All
 remediated by raising the Go toolchain from go1.25.13 to go1.26.9 and upgrading
 `golang.org/x/net` v0.56.0 -> v0.60.0 (which also moved `golang.org/x/text` to v0.42.0).
+
+A 2026-12-09 scan found 2 reachable stdlib CVEs: GO-2026-6859 (`net/http` MaxBytesReader
+header race) and GO-2026-6809 (`crypto/x509` distrust of compromised intermediates, reached
+via the EPP TLS paths). Both were fixed by raising the Go toolchain from go1.26.9 to go1.26.11.
+The same scan listed GO-2026-6866 and GO-2026-6860 in `golang.org/x/net/html`. The call graph
+does not reach them, but `golang.org/x/net` was upgraded v0.60.0 -> v0.62.0 anyway (which also
+moved `golang.org/x/text` to v0.43.0 and `golang.org/x/sys` to v0.49.0).
 
 No CVEs were accepted or deferred.
 
