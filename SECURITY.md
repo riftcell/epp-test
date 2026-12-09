@@ -148,6 +148,15 @@ No CVEs were accepted or deferred.
 
 ---
 
+## Security Fixes
+
+### v1.2.2 (2026-12-09)
+
+Affects `riftcell/epp-mock` v1.2.1 and earlier. No behaviour change for valid input.
+
+1. **Unbounded frame allocation (denial of service).** `mock-epp-server` allocated a buffer sized from the 4-byte frame header before reading the body, so a single header of `0xFFFFFFFF` forced a roughly 4 GiB allocation and could OOM a shared CI container. Fixed with `ReadFrameLimit`: oversize frames are rejected before allocation, logged, and the connection is closed. The default limit is 1 MiB and is configurable with `-max-frame` / `EPP_MOCK_MAX_FRAME`. The RRI path already had a 64 KiB cap; it is now configurable with `-max-frame` / `RRI_MOCK_MAX_FRAME`. The client adapter caps server response frames at 16 MiB.
+2. **XML injection in responses.** `mock-epp-server` echoed `clTRID` and `domain:check` names into responses without escaping, so crafted values could inject markup. Values are now decoded and re-escaped with `xml.EscapeText`; plain identifiers produce byte-identical output.
+
 ## Responsible Disclosure
 
 To report a security vulnerability in the EPP Test Framework:

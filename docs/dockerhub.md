@@ -43,12 +43,15 @@ The EPP certificate is self-signed and regenerated on every start, so clients mu
 | -------- | ---------------- | ------- |
 | `EPP_MOCK_ADDR` | `0.0.0.0:7700` | EPP listen address (`-addr` overrides it) |
 | `RRI_MOCK_ADDR` | `0.0.0.0:7701` | RRI listen address (`-addr` overrides it) |
+| `EPP_MOCK_MAX_FRAME` | `1048576` | Max frame payload in bytes (`-max-frame` overrides it); larger frames are logged and the connection closed |
+| `RRI_MOCK_MAX_FRAME` | `65536` | Max frame payload in bytes (`-max-frame` overrides it); larger frames are logged and the connection closed |
 
 ## Flags
 
 | Flag | EPP | RRI | Description |
 | ---- | --- | --- | ----------- |
 | `-addr` | yes | yes | TCP address to listen on (host:port) |
+| `-max-frame` | yes | yes | Maximum frame payload in bytes (EPP default 1 MiB, RRI 64 KiB) |
 | `-san` | yes | no | Comma-separated extra certificate SANs (hostnames or IPs), e.g. a Compose service name |
 | `-fault-profile` | yes | yes | Path to a YAML fault profile (flags override YAML values) |
 | `-connect-delay` | yes | yes | Sleep before the greeting (EPP) or first frame read (RRI), e.g. `2s`, `500ms` |

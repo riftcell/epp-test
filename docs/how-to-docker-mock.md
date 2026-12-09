@@ -27,7 +27,7 @@ Append flags directly after the image name:
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest --login-mode=always
 ```
 
-The listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (image defaults `0.0.0.0:7700` / `0.0.0.0:7701`), so flags never change it. An explicit `-addr` still overrides the variable. See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
+The listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (image defaults `0.0.0.0:7700` / `0.0.0.0:7701`), so flags never change it. An explicit `-addr` still overrides the variable. Inbound frames are size-limited: `-max-frame` (or `EPP_MOCK_MAX_FRAME` / `RRI_MOCK_MAX_FRAME`) sets the maximum payload in bytes, defaulting to 1048576 for EPP and 65536 for RRI. A frame whose header announces a larger payload, or an invalid length (EPP header below 4, RRI header 0), is logged and the connection is closed; other connections are unaffected. RFC 5734 permits closing the connection on protocol errors. An invalid environment value makes the server exit at startup. See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
 
 ### Docker Compose
 

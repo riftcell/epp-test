@@ -61,8 +61,10 @@ The listen address comes from an environment variable, so flags never change it:
 | -------- | ------------- | ------------------- |
 | `EPP_MOCK_ADDR` | `0.0.0.0:7700` | `127.0.0.1:7700` |
 | `RRI_MOCK_ADDR` | `0.0.0.0:7701` | `127.0.0.1:7701` |
+| `EPP_MOCK_MAX_FRAME` | `1048576` | `1048576` |
+| `RRI_MOCK_MAX_FRAME` | `65536` | `65536` |
 
-An explicit `-addr` flag overrides the variable. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
+An explicit `-addr` / `-max-frame` flag overrides its variable. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
 
 ### Use in GitHub Actions
 
