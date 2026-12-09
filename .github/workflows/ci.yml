@@ -4,7 +4,8 @@
 # separate credentialed pipeline (see README.md for the local command).
 # The docker-mock-services job pulls the public riftcell/epp-mock image (network
 # required) and is the executable proof of the service-container snippet in
-# README.md and docs/how-to-docker-mock.md.
+# README.md and docs/how-to-docker-mock.md. The testcontainers job runs the nested
+# testcontainers/eppmock module tests against Docker on the runner.
 name: CI
 
 on:
@@ -31,6 +32,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            testcontainers/eppmock/go.sum
 
       - run: go mod download
 
@@ -60,6 +64,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            testcontainers/eppmock/go.sum
 
       - name: Install golangci-lint
         run: |
@@ -81,6 +88,9 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+          cache-dependency-path: |
+            go.sum
+            testcontainers/eppmock/go.sum
 
       - name: Install govulncheck
         run: |
@@ -129,3 +139,17 @@ jobs:
           php docs/examples/php/rri.php | tee rri.out
           grep -q '^login: success' rri.out
           grep -q '^logout: success' rri.out
+
+  testcontainers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: testcontainers/eppmock/go.mod
+          cache: true
+          cache-dependency-path: testcontainers/eppmock/go.sum
+
+      - run: make test-testcontainers

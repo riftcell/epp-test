@@ -109,6 +109,28 @@ epp-client-tests:
 
 GitLab services support `entrypoint`, `command` and `alias`; the job reaches each service by its alias.
 
+## Go: Testcontainers
+
+```sh
+go get github.com/riftcell/epp-test/testcontainers/eppmock
+```
+
+```go
+func TestMyClient(t *testing.T) {
+    ctx := context.Background()
+    epp, err := eppmock.RunEPP(ctx, eppmock.WithArgs("--response-delay=100ms"))
+    if err != nil { t.Fatal(err) }
+    testcontainers.CleanupContainer(t, epp)
+    addr, err := epp.Addr(ctx) // "host:port", TLS, self-signed cert
+    if err != nil { t.Fatal(err) }
+    // point your client at addr
+}
+```
+
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Release tags for it are prefixed `testcontainers/eppmock/vX.Y.Z`; it is not tagged yet.
+
+Options: `WithImage`, `WithArgs` (fault-injection flags), `WithSAN` (EPP only) and `WithStartupTimeout`. Tests that use it should be gated by a build tag of your choice and skip when Docker is unavailable (`testcontainers.SkipIfProviderIsNotHealthy(t)`).
+
 ## Wire Protocol Essentials
 
 Both protocols put a 4-byte big-endian length header before each message, but **the header counts different things**. Getting this wrong is the most common bug.

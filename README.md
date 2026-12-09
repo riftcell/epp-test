@@ -93,6 +93,26 @@ jobs:
 
 GitHub `services:` has no `command` or `entrypoint` keys, so `options: --entrypoint /mock-rri-server` selects the RRI server. The image has no health check, so the wait step is required. See [How-To: Docker Mock](docs/how-to-docker-mock.md#github-actions) for GitLab CI and details.
 
+### Use from Go tests with Testcontainers
+
+```sh
+go get github.com/riftcell/epp-test/testcontainers/eppmock
+```
+
+```go
+func TestMyClient(t *testing.T) {
+    ctx := context.Background()
+    epp, err := eppmock.RunEPP(ctx, eppmock.WithArgs("--response-delay=100ms"))
+    if err != nil { t.Fatal(err) }
+    testcontainers.CleanupContainer(t, epp)
+    addr, err := epp.Addr(ctx) // "host:port", TLS, self-signed cert
+    if err != nil { t.Fatal(err) }
+    // point your client at addr
+}
+```
+
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Release tags for it are prefixed `testcontainers/eppmock/vX.Y.Z`; it is not tagged yet.
+
 ## Test your own Go client
 
 If your client is written in Go, run it against the in-process mock server inside `go test`, with no Docker. The complete, compiling example is [`examples/goclient/client_test.go`](examples/goclient/client_test.go). It is built under the `unit` tag, so `go test -tags unit ./...` keeps it from rotting. Implementing the full `registrar.Registrar` interface also lets you run the YAML conformance scenarios.
@@ -202,6 +222,7 @@ Every push and pull request to `main` runs the CI workflow defined in [`.github/
 | Unit tests | `make test-unit` |
 | Lint | `make lint` |
 | Vulnerability scan | `make govulncheck` |
+| Testcontainers module tests | `make test-testcontainers` |
 | Mock image services smoke test | see [docs/how-to-docker-mock.md#github-actions](docs/how-to-docker-mock.md#github-actions) (`docker run` equivalents) |
 
 CI runs only the offline `unit`-tagged suite against in-process mock servers. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
