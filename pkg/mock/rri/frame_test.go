@@ -145,17 +145,17 @@ func FuzzReadRRIFrameLimit(f *testing.F) {
 	f.Add(append(rriHdr(11), bytes.Repeat([]byte{'x'}, 11)...), 10)
 	f.Add(append(rriHdr(10), 'a', 'b'), 100)
 	f.Add([]byte{}, 16)
-	f.Fuzz(func(t *testing.T, in []byte, max int) {
-		body, err := ReadRRIFrameLimit(bytes.NewReader(in), max)
+	f.Fuzz(func(t *testing.T, in []byte, limit int) {
+		body, err := ReadRRIFrameLimit(bytes.NewReader(in), limit)
 		if err == nil {
-			require.Greater(t, max, 0)
-			require.LessOrEqual(t, len(body), max)
+			require.Greater(t, limit, 0)
+			require.LessOrEqual(t, len(body), limit)
 			assert.Equal(t, in[4:4+len(body)], body)
 			return
 		}
-		if max > 0 && len(in) >= 4 {
+		if limit > 0 && len(in) >= 4 {
 			n := uint64(binary.BigEndian.Uint32(in[:4]))
-			if n > uint64(max) {
+			if n > uint64(limit) {
 				assert.ErrorIs(t, err, ErrFrameTooLarge)
 			}
 		}

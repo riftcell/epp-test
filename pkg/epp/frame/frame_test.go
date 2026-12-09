@@ -173,18 +173,18 @@ func FuzzReadFrameLimit(f *testing.F) {
 	f.Add(append(hdrBytes(15), bytes.Repeat([]byte{'x'}, 11)...), 10)
 	f.Add(append(hdrBytes(20), 'a', 'b'), 100)
 	f.Add([]byte{}, 16)
-	f.Fuzz(func(t *testing.T, in []byte, max int) {
-		body, err := frame.ReadFrameLimit(bytes.NewReader(in), max)
+	f.Fuzz(func(t *testing.T, in []byte, limit int) {
+		body, err := frame.ReadFrameLimit(bytes.NewReader(in), limit)
 		if err == nil {
-			require.Greater(t, max, 0)
-			require.LessOrEqual(t, len(body), max)
+			require.Greater(t, limit, 0)
+			require.LessOrEqual(t, len(body), limit)
 			require.GreaterOrEqual(t, len(in), 4+len(body))
 			assert.Equal(t, in[4:4+len(body)], body)
 			return
 		}
-		if max > 0 && len(in) >= 4 {
+		if limit > 0 && len(in) >= 4 {
 			total := uint64(in[0])<<24 | uint64(in[1])<<16 | uint64(in[2])<<8 | uint64(in[3])
-			if total >= 4 && total-4 > uint64(max) {
+			if total >= 4 && total-4 > uint64(limit) {
 				assert.ErrorIs(t, err, frame.ErrFrameTooLarge)
 			}
 		}
