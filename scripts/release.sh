@@ -207,7 +207,7 @@ if command -v gh >/dev/null 2>&1; then
   confirm "Create GitHub release $APP_TAG?"
   run gh release create "$APP_TAG" --title "$APP_TAG" --notes-file "$NOTES"
 else
-  origin_url=$(git remote get-url origin 2>/dev/null || true)
+  origin_url=$(git config --get remote.origin.url 2>/dev/null || true)
   slug=""
   case "$origin_url" in
     git@github.com:*) slug="${origin_url#git@github.com:}" ;;
