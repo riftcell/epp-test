@@ -1,0 +1,30 @@
+profile: eurid
+rules:
+  - id: eurid.greeting.exturis
+    confidence: guess
+    description: "The greeting lists the five extension URIs the eurid adapter declares (contact-ext-1.3, domain-ext-2.4, nsgroup-1.1, homoglyph-1.0, dnsQuality-2.0); no EURid schema was found to confirm them."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/pkg/registrar/eurid/adapter.go
+      section: "contactExtNS..dnsQualityNS constants"
+      retrieved: 2026-12-11
+  - id: eurid.namespace.form
+    confidence: guess
+    description: "Namespaces use the adapter's urn:ietf:params:xml:ns form; the repo sample config uses http://www.eurid.eu/xml/epp/ for contact-ext-1.3 and domain-ext-2.4. Unresolved conflict."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/configs/epp-test.example.yaml
+      section: "registrars.eurid.extensions"
+      retrieved: 2026-12-11
+  - id: eurid.authinfo.ttl
+    confidence: inferred
+    description: "A domain transfer code is valid for 40 days after it was set; an expired code answers 2202 (single secondary source)."
+    source:
+      url: https://openprovider.help/books/domains/page/eu
+      section: ".eu transfer code validity"
+      retrieved: 2026-12-11
+  - id: eurid.contact.type
+    confidence: guess
+    description: "contact:create needs a contact-ext type of registrant, billing, tech or onsite (missing 2003, other values 2306). The element location and value set come from no reachable EURid source."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/pkg/registrar/eurid/adapter.go
+      section: "buildContactExt (contact-ext-1.3); EURid documentation not found"
+      retrieved: 2026-12-11

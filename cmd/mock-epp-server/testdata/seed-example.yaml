@@ -1,0 +1,53 @@
+# Example seed for mock-epp-server --seed. Offsets are relative to the clock start.
+contacts:
+  - id: con1
+    clID: reg-a
+    postalInfo:
+      - type: int
+        name: Max Mustermann
+        org: Example GmbH
+        addr:
+          street: ["Musterstrasse 1"]
+          city: Berlin
+          pc: "10115"
+          cc: DE
+    voice: "+49.301234567"
+    email: max@example.com
+  - id: con2
+    clID: reg-b
+    postalInfo:
+      - type: int
+        name: Erika Mustermann
+        addr:
+          city: Wien
+          cc: AT
+    email: erika@example.com
+hosts:
+  - name: ns1.a.example
+    clID: reg-a
+    addrs: ["192.0.2.1"]
+domains:
+  - name: a.example
+    clID: reg-a
+    crDate: "-6m"
+    exDate: "+6m"
+    authInfo: "********"
+    registrant: con1
+    contacts:
+      - type: admin
+        id: con1
+      - type: tech
+        id: con1
+    ns: [ns1.a.example]
+  - name: moving.example
+    clID: reg-a
+    registrant: con1
+    authInfo: transfer-me
+transfers:
+  - domain: moving.example
+    to: reg-b
+    period: 1y
+messages:
+  - clID: reg-a
+    qDate: "-1d"
+    msg: Welcome to the mock registry

@@ -12,6 +12,22 @@
 // Fault injection: push MalformedFrameFault or WrongResultCodeFault onto
 // srv.Expect; call srv.DropConnection() or srv.SetDelay(d) for transport faults.
 //
+// Stateful simulator: NewSimServer starts the full stateful simulator (the same engine as the mock-epp-server
+// CLI) with the same mutual-TLS CA fields. Where MockEPPServer replays scripted bytes, SimServer parses commands
+// and keeps registry state. Control methods: Reset, ResetWithSeed, Now, Advance, AdvanceBy, SetClock, Enqueue,
+// SetServerStatus, ClearServerStatus and State; WithAdmin adds the HTTP admin listener (AdminURL).
+//
+//	sim := epp.NewSimServer(t, epp.WithSeedFile("seed.yaml"))
+//	sim.AdvanceBy("+1y")
+//	sim.Reset()
+//
+// WithProfile selects a registry profile ("nicat", "internetx", "eurid"; default "generic"). Named profiles are
+// modelled on public registry documentation: documentation-based, not OT&E-verified. WithStrictServices enforces
+// login service negotiation.
+//
+// Response fixtures (WithFixturesFile, WithFixturesYAML) override matched responses ahead of the stateful core;
+// see docs/how-to-fixtures.md.
+//
 // Each server instance is per-test with automatic t.Cleanup teardown.
 // goleak.VerifyTestMain in TestMain detects goroutine leaks across parallel tests.
 package epp

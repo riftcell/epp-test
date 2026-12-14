@@ -11,6 +11,6 @@
 //	// ... send greeting ...
 //	if engine.AfterGreeting() == fault.ActionDisconnect { return }
 //	if action, _ := engine.OnLoginAttempt(conn); action != fault.ActionAllow { /* handle */ }
-//	action, delay := engine.OnOperation(rawFrame)
+//	action, delay := engine.OnCommand(name, rawFrame) // or OnOperation(rawFrame) without a classifier
 //	body, writeAction := engine.ApplyResponseFault(conn, respBody)
 package fault

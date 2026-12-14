@@ -1,0 +1,23 @@
+contacts:
+  - id: con1
+    clID: reg-a
+    postalInfo:
+      - type: int
+        name: N
+        addr: {city: Berlin, cc: DE}
+    email: a@example.com
+hosts:
+  - name: ns1.a.example
+    clID: reg-a
+    addrs: ["999.1.1.1"]
+domains:
+  - name: nore.example
+    clID: reg-a
+  - name: nons.example
+    clID: reg-a
+    registrant: con1
+    ns: [ns9.nowhere.example]
+  - name: baddate.example
+    clID: reg-a
+    registrant: con1
+    exDate: "+3q"

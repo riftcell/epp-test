@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,9 +31,29 @@ import (
 //  4. Append a ScenarioResult to the package-level collector (D-08).
 func RunScenario(t testing.TB, path string, reg registrar.Registrar) {
 	t.Helper()
+	RunScenarioWithOptions(t, path, reg, Options{})
+}
+
+// Options tunes a scenario run. The zero value is RunScenario's behaviour.
+type Options struct {
+	// NoRunIDPrefix disables the run-ID prefix on create_* name/id params. Use it only against a private,
+	// fresh server (e.g. NewSimServer per scenario), where isolation between runs is already guaranteed.
+	NoRunIDPrefix bool
+	// ResultName overrides ScenarioResult.Name in reports (e.g. "domain_lifecycle (sim)") so a scenario run
+	// against two servers produces distinct report entries.
+	ResultName string
+}
+
+// RunScenarioWithOptions is RunScenario with Options; see RunScenario for the execution order.
+func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, o Options) {
+	t.Helper()
 
 	scenario, err := LoadScenario(path)
 	require.NoError(t, err, "RunScenario: load scenario %s", path)
+	resultName := scenario.Name
+	if o.ResultName != "" {
+		resultName = o.ResultName
+	}
 
 	var (
 		cleanupStack   []func(context.Context)
@@ -72,7 +94,9 @@ func RunScenario(t testing.TB, path string, reg registrar.Registrar) {
 		params = interpolateParams(params, captured)
 
 		// Inject run-ID prefix on create_* op name and id params (YAML-07).
-		params = injectRunIDPrefix(step.Op, params, prefix)
+		if !o.NoRunIDPrefix {
+			params = injectRunIDPrefix(step.Op, params, prefix)
+		}
 
 		stepStart := time.Now()
 		var (
@@ -109,7 +133,7 @@ func RunScenario(t testing.TB, path string, reg registrar.Registrar) {
 			})
 			// Append to collector before returning so the result is always recorded.
 			Append(ScenarioResult{
-				Name:      scenario.Name,
+				Name:      resultName,
 				Registrar: reg.Name(),
 				File:      path,
 				RFC:       scenario.RFC,
@@ -140,7 +164,7 @@ func RunScenario(t testing.TB, path string, reg registrar.Registrar) {
 	}
 
 	Append(ScenarioResult{
-		Name:      scenario.Name,
+		Name:      resultName,
 		Registrar: reg.Name(),
 		File:      path,
 		RFC:       scenario.RFC,
@@ -231,13 +255,21 @@ func assertExpect(expect *Expect, result any, stepErr error) (bool, error) {
 		}
 	}
 
-	// Check result code.
-	if expect.Code != 0 && actualCode != expect.Code {
+	// Check result code (any-of list).
+	if len(expect.Codes) > 0 {
+		if !slices.Contains(expect.Codes, actualCode) {
+			parts := make([]string, len(expect.Codes))
+			for i, c := range expect.Codes {
+				parts[i] = strconv.Itoa(c)
+			}
+			return false, fmt.Errorf("expected EPP code in [%s], got %d (err: %w)", strings.Join(parts, ", "), actualCode, stepErr)
+		}
+	} else if expect.Code != 0 && actualCode != expect.Code {
 		return false, fmt.Errorf("expected EPP code %d, got %d (err: %w)", expect.Code, actualCode, stepErr)
 	}
 
 	// If code matched a success code but there's still an error, that's unexpected.
-	if expect.Code >= 1000 && expect.Code < 2000 && stepErr != nil {
+	if allSuccess(expect) && stepErr != nil {
 		// Only fail if it's a non-EPP error; EPP errors are already handled above.
 		var eppErr *registrar.EPPError
 		if !errors.As(stepErr, &eppErr) {
@@ -263,6 +295,19 @@ func assertExpect(expect *Expect, result any, stepErr error) (bool, error) {
 	}
 
 	return true, nil
+}
+
+// allSuccess reports whether every code the step expects is a 1xxx success code.
+func allSuccess(e *Expect) bool {
+	if len(e.Codes) > 0 {
+		for _, c := range e.Codes {
+			if c < 1000 || c >= 2000 {
+				return false
+			}
+		}
+		return true
+	}
+	return e.Code >= 1000 && e.Code < 2000
 }
 
 // findField looks up wantKey in m using case-insensitive comparison.

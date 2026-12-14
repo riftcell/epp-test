@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><create><d:create xmlns:d="urn:ietf:params:xml:ns:domain-1.0"><d:name>b.example</d:name><d:authInfo><d:pw>x</d:pw></d:authInfo></d:create></create><clTRID>UAT-C2</clTRID></command></epp>

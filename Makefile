@@ -1,24 +1,71 @@
-.PHONY: all test test-testcontainers test-unit test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers mock-epp-server mock-rri-server
+.PHONY: all test test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version docker-release docker-push mock-epp-server mock-rri-server
 
 TC_DIR := testcontainers/eppmock
 
+# Release version: the VERSION file is the single source of truth (also asserted by the eppmock module drift test).
+RELEASE_VERSION := $(shell cat VERSION)
+GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+# Dev/CI builds are labelled <release>-dev+<sha>; releases pass VERSION=<release> explicitly.
+VERSION ?= $(RELEASE_VERSION)-dev+$(GIT_SHA)
+IMAGE := riftcell/epp-mock
+
 all: lint vet test-unit build
 
-# Run untagged tests — validates the module compiles cleanly.
-# No untagged test files exist yet; this target should exit 0 with "no test files".
+# Run untagged tests, including the eppmock module's offline unit tests (no Docker).
 test:
 	go test ./...
+	cd $(TC_DIR) && go test -count=1 ./...
 
 # Run the nested Testcontainers module tests against real Docker containers.
-# Needs Docker and pulls riftcell/epp-mock; not in `all` because `all` must stay offline.
+# Needs Docker; uses $EPPMOCK_IMAGE if set, else eppmock.DefaultImage (pulled from Docker Hub).
+# Not in `all` because `all` must stay offline.
 test-testcontainers:
 	cd $(TC_DIR) && go test -tags docker -count=1 -v ./...
+
+# Run the Testcontainers module tests against locally built images (labelled :dev and an unlabelled "old" image).
+test-testcontainers-local: docker-mock-servers
+	docker build --target mock-servers --build-arg VERSION= -t $(IMAGE):unlabelled .
+	cd $(TC_DIR) && EPPMOCK_IMAGE=$(IMAGE):dev EPPMOCK_UNLABELLED_IMAGE=$(IMAGE):unlabelled go test -tags docker -count=1 -v ./...
 
 # Run unit tests (mock-server-backed, offline).
 # -race: detect data races early (mock servers use goroutines)
 # -count=1: disable test result cache
 test-unit:
 	go test -tags unit -race -count=1 ./...
+
+# Simulator packages: run by the CI simulator job (race) and excluded from test-unit-rest.
+SIM_PKGS := ./internal/eppsim/... ./pkg/mock/epp/...
+
+# Race-enabled run of the EPP simulator and in-process mock (CI simulator job, D-15).
+test-simulator:
+	go test -tags unit -race -count=1 $(SIM_PKGS)
+
+# Golden suite: byte-stable responses and transcripts (stateless v1.2.2 bytes, stateful transcripts).
+test-golden:
+	go test -tags unit -count=1 -v -run 'Golden' ./internal/eppsim/
+
+# Unit tests outside the simulator packages (CI build-test; test-unit still runs everything).
+test-unit-rest:
+	go test -tags unit -race -count=1 $$(go list -tags unit ./... | grep -v -e '/internal/eppsim' -e '/pkg/mock/epp$$')
+
+# Smoke test against a running mock (EPP_SMOKE_ADDR, EPP_SMOKE_MODE=stateful|stateless). Used by CI.
+test-smoke:
+	go test -tags smoke -count=1 -v ./internal/smoke/
+
+# Run every fuzz target for FUZZTIME each (default 30s). Seed corpora already run under
+# `make test-unit`; this is the longer on-demand session (D-17). Not part of `all` or CI.
+# go test -fuzz accepts one target in one package per invocation, so each target is listed.
+# Crashers are written to <pkg>/testdata/fuzz/<Target>/ — commit them as regression seeds.
+FUZZTIME ?= 30s
+fuzz:
+	go test -tags unit -run='^$$' -fuzz='^FuzzReadFrameLimit$$' -fuzztime=$(FUZZTIME) ./pkg/epp/frame
+	go test -tags unit -run='^$$' -fuzz='^FuzzReadRRIFrameLimit$$' -fuzztime=$(FUZZTIME) ./pkg/mock/rri
+	go test -tags unit -run='^$$' -fuzz='^FuzzParse$$' -fuzztime=$(FUZZTIME) ./internal/eppsim/command
+	go test -tags unit -run='^$$' -fuzz='^FuzzResponseBuilders$$' -fuzztime=$(FUZZTIME) ./internal/eppsim
+	go test -tags unit -run='^$$' -fuzz='^FuzzCheckResponse$$' -fuzztime=$(FUZZTIME) ./internal/eppsim
+	go test -tags unit -run='^$$' -fuzz='^FuzzBuild$$' -fuzztime=$(FUZZTIME) ./internal/eppsim/result
+	go test -tags unit -run='^$$' -fuzz='^FuzzRewriteIdentity$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
+	go test -tags unit -run='^$$' -fuzz='^FuzzRedact$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
 
 # Run integration tests for one registrar.
 # Usage: make test-integration REGISTRAR=internetx
@@ -32,6 +79,7 @@ vet:
 	go vet ./...
 	go vet -tags unit ./...
 	go vet -tags integration ./...
+	go vet -tags smoke ./...
 	cd $(TC_DIR) && go vet ./... && go vet -tags docker ./...
 
 # Format all Go files, including those behind //go:build unit / integration tags.
@@ -48,12 +96,14 @@ lint: fmt
 	golangci-lint run ./...
 	golangci-lint run --build-tags=unit ./...
 	golangci-lint run --build-tags=integration ./...
+	golangci-lint run --build-tags=smoke ./...
 	cd $(TC_DIR) && golangci-lint run ./... && golangci-lint run --build-tags=docker ./...
 
 lint-fix: fmt
 	golangci-lint run --fix ./...
 	golangci-lint run --build-tags=unit --fix ./...
 	golangci-lint run --build-tags=integration --fix ./...
+	golangci-lint run --build-tags=smoke --fix ./...
 	cd $(TC_DIR) && golangci-lint run --fix ./... && golangci-lint run --build-tags=docker --fix ./...
 
 # Scan the module for known vulnerabilities. Requires govulncheck in PATH.
@@ -67,6 +117,7 @@ govulncheck:
 	govulncheck ./...
 	govulncheck -test -tags unit ./...
 	govulncheck -test -tags integration ./...
+	govulncheck -test -tags smoke ./...
 	cd $(TC_DIR) && govulncheck ./... && govulncheck -test -tags docker ./...
 
 # Build all packages as a static binary (verifies CGO_ENABLED=0 constraint, INFRA-03).
@@ -100,14 +151,35 @@ docker-selftest:
 
 # Build the standalone mock servers image (scratch, static binaries) used by the
 # Docker Compose example in docs/how-to-integration-testing.md.
+# Stamps VERSION (default <release>-dev+<sha>) into the image label and --version.
 docker-mock-servers:
-	docker build --target mock-servers -t riftcell/epp-mock:latest .
+	docker build --target mock-servers --build-arg VERSION=$(VERSION) -t $(IMAGE):latest -t $(IMAGE):dev .
+
+# Print the version docker targets stamp into the image (CI reads this).
+print-version:
+	@echo $(VERSION)
+
+# Build the release image locally (manual publishing, D-16). Requires VERSION=<VERSION file> on the command line.
+docker-release:
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make docker-release VERSION=$(RELEASE_VERSION)"; exit 1; }
+	@test "$(VERSION)" = "$(RELEASE_VERSION)" || { echo "VERSION=$(VERSION) does not match the VERSION file ($(RELEASE_VERSION))"; exit 1; }
+	docker build --target mock-servers --build-arg VERSION=$(VERSION) -t $(IMAGE):v$(VERSION) -t $(IMAGE):latest .
+	test "$$(docker run --rm $(IMAGE):v$(VERSION) --version)" = "mock-epp-server $(VERSION)"
+	test "$$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' $(IMAGE):v$(VERSION))" = "$(VERSION)"
+	@echo "Built $(IMAGE):v$(VERSION) and $(IMAGE):latest. Publish with: make docker-push VERSION=$(VERSION) (see RELEASING.md)"
+
+# Push the release image (manual, needs docker login). Never run from CI.
+docker-push:
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make docker-push VERSION=$(RELEASE_VERSION)"; exit 1; }
+	@test "$(VERSION)" = "$(RELEASE_VERSION)" || { echo "VERSION=$(VERSION) does not match the VERSION file ($(RELEASE_VERSION))"; exit 1; }
+	docker push $(IMAGE):v$(VERSION)
+	docker push $(IMAGE):latest
 
 # Run the standalone mock EPP server (TLS, 127.0.0.1:7700) for manual integration testing.
 # Change the listen address with -addr (make mock-epp-server ARGS="-addr 0.0.0.0:7700")
 # or the EPP_MOCK_ADDR env var.
 mock-epp-server:
-	go run ./cmd/mock-epp-server $(ARGS)
+	go run -ldflags "-X main.version=$(VERSION)" ./cmd/mock-epp-server $(ARGS)
 
 # Run the standalone mock RRI server (TCP, 127.0.0.1:7701) for manual integration testing.
 # Change the listen address with -addr (make mock-rri-server ARGS="-addr 0.0.0.0:7701")

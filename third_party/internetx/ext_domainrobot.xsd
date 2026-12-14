@@ -1,0 +1,375 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<schema targetNamespace="urn:org:domainrobot:ns:ext-1.0"
+	xmlns:domainrobot="urn:org:domainrobot:ns:ext-1.0" xmlns="http://www.w3.org/2001/XMLSchema"
+	xmlns:contact="urn:ietf:params:xml:ns:contact-1.0" xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"
+	xmlns:host="urn:ietf:params:xml:ns:host-1.0" xmlns:eppcom="urn:ietf:params:xml:ns:eppcom-1.0"
+	xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"
+	elementFormDefault="qualified">
+	<import namespace="urn:ietf:params:xml:ns:eppcom-1.0"
+		schemaLocation="rfc5730_shared_structure.xsd" />
+	<import namespace="urn:ietf:params:xml:ns:epp-1.0"
+		schemaLocation="rfc5730_base.xsd" />
+	<import namespace="urn:ietf:params:xml:ns:contact-1.0"
+		schemaLocation="rfc5733_contact_mapping.xsd" />
+	<import namespace="urn:ietf:params:xml:ns:domain-1.0"
+		schemaLocation="rfc5731_domain_name_mapping.xsd" />
+	<import namespace="urn:ietf:params:xml:ns:host-1.0"
+		schemaLocation="rfc5732_host_mapping.xsd" />
+
+	<element name="domain" type="domainrobot:domainType"></element>
+	<element name="miscData" type="domainrobot:miscType"></element>
+
+	<element name="domaintransfer" type="domainrobot:domainTransferType"></element>
+
+	<element name="authinfo1" type="domainrobot:authinfo1Type"></element>
+	<element name="authinfo2" type="domainrobot:authinfo2Type"></element>
+
+	<element name="job" type="domainrobot:jobType"></element>
+
+	<element name="ocvalNotify" type="domainrobot:ocvalNotifyType"></element>
+
+	<element name="wdrpNotify" type="domainrobot:wdrpNotifyType"></element>
+
+	<element name="occonsentNotify" type="domainrobot:occonsentNotifyType"></element>
+
+	<element name="foa3Notify" type="domainrobot:foa3NotifyType"></element>
+
+	<element name="caseVerificationNotify" type="domainrobot:caseVerificationNotifyType"></element>
+
+	<element name="verification" type="domainrobot:verificationType"></element>
+
+	<element name="messages">
+		<complexType>
+			<sequence>
+				<element name="message" type="domainrobot:messageType"
+					maxOccurs="unbounded"></element>
+			</sequence>
+		</complexType>
+	</element>
+
+	<complexType name="verificationType">
+		<sequence>
+			<element name="name" type="eppcom:labelType" />
+			<element name="deletionDate" type="dateTime" minOccurs="0" />
+			<element name="deactivationDate" type="dateTime" minOccurs="0" />
+			<element name="reason" type="string" minOccurs="0" />
+			<element name="type" type="string" minOccurs="0" />
+        </sequence>
+	</complexType>
+
+	<complexType name="authinfo1Type">
+		<sequence>
+			<element name="name" type="eppcom:labelType" />
+			<element name="authInfo" type="domain:authInfoType" minOccurs="0"/>
+			<element name="authInfoExpire" type="dateTime" minOccurs="0" />
+		</sequence>
+	</complexType>
+	<complexType name="authinfo2Type">
+		<sequence>
+			<element name="name" type="eppcom:labelType" />
+		</sequence>
+	</complexType>
+
+	<complexType name="jobType">
+		<sequence>
+			<element name="clTRID" type="epp:trIDStringType" minOccurs="0" />
+			<element name="svTRID" type="epp:trIDStringType"/>
+			<element name="jobID" type="string" minOccurs="0" />
+			<element name="jobType" type="string" minOccurs="0" />
+			<element name="jobAction" type="string" minOccurs="0" />
+			<element name="jobObject" type="string" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<complexType name="notifyContactType">
+		<sequence>
+			<element name="id" type="string" minOccurs="0" />
+			<element name="country" type="string" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<!-- Fields shared by all domainrobot:*Notify poll message extensions, i.e. everything but
+	     the domain list (plain strings vs. verificationType) and the type-specific extras. -->
+	<group name="notifyEnvelopeGroup">
+		<sequence>
+			<element name="providerName" type="string" minOccurs="0" />
+			<element name="url" type="string" minOccurs="0" />
+			<element name="from" type="string" minOccurs="0" />
+			<element name="replyTo" type="string" minOccurs="0" />
+			<element name="to" type="string" minOccurs="0" />
+			<element name="contact" type="domainrobot:notifyContactType" minOccurs="0" />
+		</sequence>
+	</group>
+
+	<!-- Shared fields for all domainrobot:*Notify poll message extensions. Each concrete
+	     *NotifyType below extends this with only the fields specific to that notification. -->
+	<complexType name="notifyType">
+		<sequence>
+			<element name="domain" type="string" minOccurs="0" maxOccurs="unbounded" />
+			<group ref="domainrobot:notifyEnvelopeGroup" />
+		</sequence>
+	</complexType>
+
+	<!-- Not derived from notifyType: its domain list carries per-domain deactivation/deletion
+	     info via verificationType, unlike the plain string domain list shared by the other
+	     *NotifyType extensions above. -->
+	<complexType name="ocvalNotifyType">
+		<sequence>
+			<element name="domain" type="domainrobot:verificationType" minOccurs="0" maxOccurs="unbounded" />
+			<group ref="domainrobot:notifyEnvelopeGroup" />
+		</sequence>
+	</complexType>
+
+	<!-- Not derived from notifyType: the WDRP reminder goes to a single recipient address (to)
+	     instead of a contact list. -->
+	<complexType name="wdrpNotifyType">
+		<sequence>
+			<element name="domain" type="string" minOccurs="0" maxOccurs="unbounded" />
+			<group ref="domainrobot:notifyEnvelopeGroup" />
+		</sequence>
+	</complexType>
+
+	<complexType name="occonsentNotifyType">
+		<complexContent>
+			<extension base="domainrobot:notifyType" />
+		</complexContent>
+	</complexType>
+
+	<complexType name="foa3NotifyType">
+		<complexContent>
+			<extension base="domainrobot:notifyType">
+				<sequence>
+					<element name="transferStart" type="dateTime" minOccurs="0" />
+					<element name="gainingRegistrar" type="string" minOccurs="0" />
+				</sequence>
+			</extension>
+		</complexContent>
+	</complexType>
+
+	<!-- Not derived from notifyType: its domain list carries per-domain deactivation/deletion
+	     info via verificationType, unlike the plain string domain list shared by the other
+	     *NotifyType extensions above. -->
+	<complexType name="caseVerificationNotifyType">
+		<sequence>
+			<element name="domain" type="domainrobot:verificationType" minOccurs="0" maxOccurs="unbounded" />
+			<group ref="domainrobot:notifyEnvelopeGroup" />
+		</sequence>
+	</complexType>
+
+	<complexType name="miscType">
+		<sequence>
+			<element name="notice" type="string" minOccurs="0" maxOccurs="1" />
+			<element name="message" type="domainrobot:messageType"
+				minOccurs="0"></element>
+		</sequence>
+	</complexType>
+	<complexType name="domainType">
+		<sequence>
+			<element name="zonec" type="eppcom:clIDType" minOccurs="0"
+				maxOccurs="unbounded" />
+			<element name="nackReason" minOccurs="0">
+				<simpleType>
+					<restriction base="unsignedShort">
+						<minInclusive value="1" />
+						<maxInclusive value="6" />
+					</restriction>
+				</simpleType>
+			</element>
+			<element name="deletion" type="dateTime" minOccurs="0" />
+			<element name="trustee" type="boolean" minOccurs="0"></element>
+			<element name="privacy" type="boolean" minOccurs="0"></element>
+			<element name="privacyPlus" type="boolean" minOccurs="0"></element>
+			<element name="domainsafe" type="boolean" minOccurs="0"></element>
+			<element name="autoDnssec" type="boolean" minOccurs="0"></element>
+			<element name="RDDSOptIn" type="domainrobot:RDDSOptInType" minOccurs="0" />
+			<element name="nsEntry" type="string" minOccurs="0" maxOccurs="unbounded" />
+			<element name="add" type="domainrobot:domainrobotAddRemType" minOccurs="0" maxOccurs="1" />
+			<element name="rem" type="domainrobot:domainrobotAddRemType" minOccurs="0" maxOccurs="1" />
+			<element name="authInfoExpire" type="dateTime" minOccurs="0" />
+			<element name="disconnect" type="boolean" minOccurs="0"></element>
+			<element name="ignoreContactPolicy" type="boolean" minOccurs="0" />
+			<element name="ignoreDnsPolicy" type="boolean" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<complexType name="domainTransferType">
+		<sequence>
+			<element name="ns" type="domain:nsType" minOccurs="0" />
+			<element name="registrant" type="eppcom:clIDType" minOccurs="0" />
+			<element name="contact" type="domain:contactType" minOccurs="0"
+				maxOccurs="unbounded" />
+			<element name="nsEntry" type="string" minOccurs="0" maxOccurs="unbounded" />
+		</sequence>
+	</complexType>
+
+
+	<element name="contact" type="domainrobot:contactType" />
+
+	<complexType name="contactType">
+		<sequence>
+			<element name="type" minOccurs="0" type="domainrobot:contactRole" />
+			<element name="domainsafe" minOccurs="0" type="boolean" />
+			<element name="verification" minOccurs="0" type="domainrobot:genericType"/>
+			<element name="mobile" type="contact:e164Type" minOccurs="0" />
+			<element name="lang" type="language" minOccurs="0" />
+			<element name="sip" type="string" minOccurs="0" />
+			<element name="companynumber" type="string" minOccurs="0" />
+			<element name="gender" minOccurs="0" type="domainrobot:genderType" />
+			<element name="trademark" type="domainrobot:trademarkType"
+				minOccurs="0" />
+			<element name="identity" type="domainrobot:identityType"
+				minOccurs="0" />
+			<element name="birth" type="domainrobot:birthType" minOccurs="0" />
+			<element name="vatnumber" type="string" minOccurs="0" />
+			<element name="disableDuplicateSearch" minOccurs="0" type="boolean" />
+			<element name="citizenship" type="contact:ccType" minOccurs="0" />
+			<element name="strict" minOccurs="0" type="boolean" />
+			<element name="ownedBy" type="string" minOccurs="0" />
+			<element name="addressQuality" type="string" minOccurs="0" />
+			<element name="ignoreAddressQuality" type="boolean" minOccurs="0" />
+			<element name="recheckAddressQuality" type="boolean" minOccurs="0" />
+			<!-- NIS2 handle claims — presence triggers write mode, empty list = delete all EMAIL claims -->
+			<element name="claims" type="domainrobot:claimsType" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<!-- claimsType: list of claim items (empty = DELETE semantic for EMAIL claims) -->
+	<complexType name="claimsType">
+		<sequence>
+			<element name="claim" type="domainrobot:claimType"
+					 minOccurs="0" maxOccurs="unbounded" />
+		</sequence>
+	</complexType>
+
+	<!-- claimType: a single verification claim -->
+	<complexType name="claimType">
+		<sequence>
+			<element name="type"      type="domainrobot:verifyType" />
+			<element name="status"    type="domainrobot:claimStatusType" minOccurs="0" />
+			<element name="reference" type="string" minOccurs="0" />
+			<element name="timestamp" type="date"   minOccurs="0" />
+			<element name="evidence"  type="string" minOccurs="0" />
+			<element name="method"    type="string" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<simpleType name="verifyType">
+		<restriction base="string">
+			<enumeration value="IDENTITY" />
+			<enumeration value="ADDRESS" />
+			<enumeration value="PHONE" />
+			<enumeration value="EMAIL" />
+			<enumeration value="ORGANIZATION" />
+		</restriction>
+	</simpleType>
+
+	<simpleType name="claimStatusType">
+		<restriction base="string">
+			<enumeration value="SUCCESS" />
+			<enumeration value="PENDING" />
+			<enumeration value="FAILED" />
+			<enumeration value="NOT_STARTED" />
+			<enumeration value="MANUAL_VERIFICATION" />
+			<enumeration value="NOT_SET" />
+		</restriction>
+	</simpleType>
+
+	<complexType name="birthType">
+		<sequence>
+			<element name="country" type="contact:ccType" minOccurs="0" />
+			<element name="day" type="date" minOccurs="0" />
+			<element name="pcode" type="string" minOccurs="0" />
+			<element name="place" type="string" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<complexType name="trademarkType">
+		<sequence>
+			<element name="name" type="string" minOccurs="0" />
+			<element name="office" type="string" minOccurs="0" />
+			<element name="number" type="string" minOccurs="0" />
+			<element name="country" type="contact:ccType" minOccurs="0" />
+			<element name="regdate" type="date" minOccurs="0" />
+			<element name="appdate" type="date" minOccurs="0" />
+		</sequence>
+	</complexType>
+	<complexType name="identityType">
+		<sequence>
+			<element name="number" type="string" minOccurs="0" />
+			<element name="authority" type="string" minOccurs="0" />
+			<element name="dateOfIssue" type="date" minOccurs="0" />
+			<element name="validTill" type="date" minOccurs="0" />
+		</sequence>
+	</complexType>
+
+	<simpleType name="contactRole">
+		<restriction base="string">
+			<enumeration value="PERSON" />
+			<enumeration value="ORGANIZATION" />
+		</restriction>
+	</simpleType>
+	<simpleType name="genderType">
+		<restriction base="string">
+			<enumeration value="MALE" />
+			<enumeration value="FEMALE" />
+		</restriction>
+	</simpleType>
+	
+	<simpleType name="genericType">
+		<restriction base="string">
+			<enumeration value="NOT_SET" />
+			<enumeration value="PENDING" />
+			<enumeration value="SUCCESS" />
+			<enumeration value="FAILED" />
+		</restriction>
+	</simpleType>
+
+	<simpleType name="levelType">
+		<restriction base="string">
+			<enumeration value="INFO" />
+			<enumeration value="WARNING" />
+			<enumeration value="ERROR" />
+			<enumeration value="FATAL" />
+		</restriction>
+	</simpleType>
+
+	<complexType name="messageType">
+		<sequence>
+			<element name="text" type="string" minOccurs="0" maxOccurs="1" />
+			<element name="argument" type="domainrobot:objectType"
+				maxOccurs="unbounded" />
+		</sequence>
+		<attribute name="code" type="string" use="required" />
+		<attribute name="level" type="domainrobot:levelType" use="required" />
+	</complexType>
+
+	<complexType name="objectType">
+		<simpleContent>
+			<extension base="normalizedString">
+				<attribute name="type" type="string" />
+			</extension>
+		</simpleContent>
+	</complexType>
+	
+	<complexType name="RDDSOptInType">
+		<sequence>
+			<element name="registrant" minOccurs="0" maxOccurs="1" />
+			<element name="admin" minOccurs="0" maxOccurs="1" />
+			<element name="tech" minOccurs="0" maxOccurs="1" />
+		</sequence>
+	</complexType>
+	
+	<simpleType name="percentageType">
+		<restriction base="double">
+			<minInclusive value="0.0" />
+			<maxInclusive value="100.0" />
+		</restriction>
+	</simpleType>
+
+	<complexType name="domainrobotAddRemType">
+		<sequence>
+			<element name="nsEntry" type="string" minOccurs="0" maxOccurs="unbounded" />
+		</sequence>
+	</complexType>
+	
+</schema>

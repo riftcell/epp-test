@@ -13,29 +13,21 @@ type EPPEnvelope struct {
 }
 
 // EPPCommand is the <epp:command> element that contains exactly one command
-// body (domain, contact, host, login, logout, or poll). The adapter sets exactly
-// one body pointer and leaves the rest nil. ClTRID is the client transaction ID.
+// body. The adapter sets exactly one body pointer and leaves the rest nil.
+// ClTRID is the client transaction ID.
+//
+// Object commands (check, create, info, update, delete, renew) go through the
+// RFC 5730 section 2.9 wrapper types (Check, Create, ...), because the RFC
+// requires <epp:check><domain:check>...; flat object elements directly under
+// <epp:command> are not valid EPP and are intentionally not representable.
 type EPPCommand struct {
-	// Domain commands
-	DomainCheck    *DomainCheckCommand  `xml:",omitempty"`
-	DomainCreate   *DomainCreateCommand `xml:",omitempty"`
-	DomainInfo     *DomainInfoCommand   `xml:",omitempty"`
-	DomainUpdate   *DomainUpdateCommand `xml:",omitempty"`
-	DomainDelete   *DomainDeleteCommand `xml:",omitempty"`
-	DomainRenew    *DomainRenewCommand  `xml:",omitempty"`
-	DomainTransfer *DomainTransfer      `xml:",omitempty"`
-	// Contact commands
-	ContactCheck  *ContactCheckCommand  `xml:",omitempty"`
-	ContactCreate *ContactCreateCommand `xml:",omitempty"`
-	ContactInfo   *ContactInfoCommand   `xml:",omitempty"`
-	ContactUpdate *ContactUpdateCommand `xml:",omitempty"`
-	ContactDelete *ContactDeleteCommand `xml:",omitempty"`
-	// Host commands
-	HostCheck  *HostCheckCommand  `xml:",omitempty"`
-	HostCreate *HostCreateCommand `xml:",omitempty"`
-	HostInfo   *HostInfoCommand   `xml:",omitempty"`
-	HostUpdate *HostUpdateCommand `xml:",omitempty"`
-	HostDelete *HostDeleteCommand `xml:",omitempty"`
+	Check          *Check          `xml:",omitempty"`
+	Create         *Create         `xml:",omitempty"`
+	Info           *Info           `xml:",omitempty"`
+	Update         *Update         `xml:",omitempty"`
+	Delete         *Delete         `xml:",omitempty"`
+	Renew          *Renew          `xml:",omitempty"`
+	DomainTransfer *DomainTransfer `xml:",omitempty"`
 	// Session commands
 	Login  *Login  `xml:",omitempty"`
 	Logout *Logout `xml:",omitempty"`
@@ -45,6 +37,52 @@ type EPPCommand struct {
 	Extension *RawExtension `xml:"epp:extension,omitempty"`
 	// ClTRID is the client transaction identifier for correlating responses.
 	ClTRID string `xml:"epp:clTRID"`
+}
+
+// Check is the RFC 5730 <check> command wrapper. Exactly one child is set.
+type Check struct {
+	XMLName xml.Name             `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:check"`
+	Domain  *DomainCheckCommand  `xml:",omitempty"`
+	Contact *ContactCheckCommand `xml:",omitempty"`
+	Host    *HostCheckCommand    `xml:",omitempty"`
+}
+
+// Create is the RFC 5730 <create> command wrapper. Exactly one child is set.
+type Create struct {
+	XMLName xml.Name              `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:create"`
+	Domain  *DomainCreateCommand  `xml:",omitempty"`
+	Contact *ContactCreateCommand `xml:",omitempty"`
+	Host    *HostCreateCommand    `xml:",omitempty"`
+}
+
+// Info is the RFC 5730 <info> command wrapper. Exactly one child is set.
+type Info struct {
+	XMLName xml.Name            `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:info"`
+	Domain  *DomainInfoCommand  `xml:",omitempty"`
+	Contact *ContactInfoCommand `xml:",omitempty"`
+	Host    *HostInfoCommand    `xml:",omitempty"`
+}
+
+// Update is the RFC 5730 <update> command wrapper. Exactly one child is set.
+type Update struct {
+	XMLName xml.Name              `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:update"`
+	Domain  *DomainUpdateCommand  `xml:",omitempty"`
+	Contact *ContactUpdateCommand `xml:",omitempty"`
+	Host    *HostUpdateCommand    `xml:",omitempty"`
+}
+
+// Delete is the RFC 5730 <delete> command wrapper. Exactly one child is set.
+type Delete struct {
+	XMLName xml.Name              `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:delete"`
+	Domain  *DomainDeleteCommand  `xml:",omitempty"`
+	Contact *ContactDeleteCommand `xml:",omitempty"`
+	Host    *HostDeleteCommand    `xml:",omitempty"`
+}
+
+// Renew is the RFC 5730 <renew> command wrapper (domain only).
+type Renew struct {
+	XMLName xml.Name            `xml:"urn:ietf:params:xml:ns:epp-1.0 epp:renew"`
+	Domain  *DomainRenewCommand `xml:",omitempty"`
 }
 
 // RawExtension wraps raw pre-encoded extension XML. Build hooks write into Inner

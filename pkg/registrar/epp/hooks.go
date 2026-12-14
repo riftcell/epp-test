@@ -24,6 +24,10 @@ type BuildDomainUpdateHook func(req registrar.DomainUpdateRequest, ext *nbioxml.
 // The hook writes registrar-specific extension elements inside <epp:extension>.
 type BuildContactCreateHook func(req registrar.ContactCreateRequest, ext *nbioxml.Encoder)
 
+// BuildContactUpdateHook is called after the core contact:update XML is prepared.
+// The hook writes registrar-specific extension elements inside <epp:extension>.
+type BuildContactUpdateHook func(req registrar.ContactUpdateRequest, ext *nbioxml.Encoder)
+
 // ParseDomainInfoHook is called after a domain:info response is parsed.
 // The hook receives the raw <epp:resData> inner bytes and may populate
 // result.Extensions with registrar-specific parsed data.

@@ -11,7 +11,10 @@ import (
 // PerOpRule matches a raw frame substring and applies one or more faults.
 // First matching rule in the PerOp list wins (D-02).
 type PerOpRule struct {
-	// Match is checked via strings.Contains against the full raw frame string.
+	// Match selects the operation. A command-name pattern (domain:create, domain:*, *:create, *, poll)
+	// matches the classified command regardless of namespace prefix; any other value is matched with
+	// strings.Contains against the raw frame (v1.2.x behaviour). login, logout and hello are never
+	// matched by name.
 	Match string `yaml:"match"`
 	// Delay is an additional response delay stacked on top of ResponseDelay (additive per D-06).
 	// Must be a valid Go duration string (e.g., "500ms"). Empty means no extra delay.
@@ -44,7 +47,8 @@ type FaultProfile struct {
 	DisconnectAfter int `yaml:"disconnect_after"`
 	// MalformedFrame: length_overflow|invalid_xml|garbage|"" (D-07). EPP only.
 	MalformedFrame string `yaml:"malformed_frame"`
-	// FaultMismatch: global op substring enabling mismatch (D-08). E.g. "domain:create".
+	// FaultMismatch: global op selector enabling mismatch (D-08), e.g. "domain:create". Same matching
+	// semantics as PerOpRule.Match: command-name pattern by classified name, otherwise raw substring.
 	FaultMismatch string `yaml:"fault_mismatch"`
 	// PerOp: per-operation fault rules. First match wins (D-02).
 	PerOp []PerOpRule `yaml:"per_op"`

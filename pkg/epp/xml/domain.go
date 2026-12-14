@@ -97,7 +97,7 @@ type DomainRenewCommand struct {
 	// Name is the domain to renew.
 	Name string `xml:"domain:name"`
 	// CurExpDate is the current expiry date in YYYY-MM-DD format, required by RFC 5731.
-	CurExpDate string `xml:"domain:curExpDate"`
+	CurExpDate string `xml:"domain:curExpDate,omitempty"`
 	// Period specifies the renewal duration.
 	Period *Period `xml:"domain:period,omitempty"`
 }

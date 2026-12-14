@@ -7,6 +7,7 @@ WORKDIR /build
 # Copy dependency manifests first for layer caching.
 COPY go.mod go.sum ./
 RUN go mod download
+RUN test -f /etc/ssl/certs/ca-certificates.crt || apk add --no-cache ca-certificates
 
 # Copy the rest of the source tree.
 COPY . .
@@ -21,7 +22,9 @@ RUN CGO_ENABLED=0 GOOS=linux go test -c -tags unit \
 
 # Also compile the standalone mock servers as static binaries for the
 # mock-servers stage below (used by the Docker Compose integration example).
-RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" \
+# Release version stamped into mock-epp-server (--version, startup banner). Makefile passes it.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w -X main.version=${VERSION}" \
     -o /mock-epp-server ./cmd/mock-epp-server && \
     CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" \
     -o /mock-rri-server ./cmd/mock-rri-server
@@ -45,13 +48,21 @@ CMD ["go", "test", "-tags", "unit", "-count=1", "-v", "./..."]
 # *_MOCK_ADDR env vars (0.0.0.0 here) so fault flags can be appended without -addr.
 FROM scratch AS mock-servers
 
-LABEL org.opencontainers.image.source="https://github.com/riftcell/epp-test" \
+ARG VERSION=dev
+
+LABEL org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/riftcell/epp-test" \
       org.opencontainers.image.description="Local mock EPP server (TLS, RFC 5730/5734) and DENIC RRI mock server for testing EPP clients in any language" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.title="epp-mock"
 
 COPY --from=builder /mock-epp-server /mock-epp-server
 COPY --from=builder /mock-rri-server /mock-rri-server
+# CA roots for the recording proxy's verified upstream TLS (Phase 16 REC-03); crypto/x509 reads this path on Linux.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
+
+# Licences of vendored third-party schemas (InterNetX epp-schema-files, MIT) used by the internetx profile tests.
+COPY --from=builder /build/third_party/internetx/LICENSE.md /build/third_party/internetx/PROVENANCE /licenses/internetx/
 
 ENV EPP_MOCK_ADDR=0.0.0.0:7700 RRI_MOCK_ADDR=0.0.0.0:7701
 

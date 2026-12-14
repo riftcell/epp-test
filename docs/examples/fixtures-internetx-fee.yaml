@@ -1,0 +1,13 @@
+# Pin exact InterNetX fee prices for one name with a Phase 14 fixture (fault -> fixture -> replay -> profile -> core).
+# Without it, --profile internetx answers fee:check from placeholder prices (ledger rules at confidence guess).
+version: 1
+fixtures:
+  - name: fee-example-com
+    match:
+      command: domain:check
+      id: example.com
+      extensions: [urn:ietf:params:xml:ns:epp:fee-1.0]
+    respond:
+      code: 1000
+      resData: <domain:chkData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:cd><domain:name avail="1">example.com</domain:name></domain:cd></domain:chkData>
+      extension: <fee:chkData xmlns:fee="urn:ietf:params:xml:ns:epp:fee-1.0"><fee:currency>EUR</fee:currency><fee:cd avail="1"><fee:objID>example.com</fee:objID><fee:command name="create"><fee:period unit="y">1</fee:period><fee:fee>8.49</fee:fee></fee:command></fee:cd></fee:chkData>

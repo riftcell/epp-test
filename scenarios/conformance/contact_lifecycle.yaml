@@ -11,6 +11,8 @@ steps:
   - name: create_contact
     op: create_contact
     params:
+      # Phase 12: a stateful server requires the contact id (RFC 5733 §3.2.1); the scripted mock ignores it.
+      id: "conf-cl-c"
       name: "Test User"
       org: "Test Org"
       email: "test@example.com"

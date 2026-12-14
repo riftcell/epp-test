@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	nbioxml "github.com/nbio/xml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -360,6 +361,66 @@ func TestUpdateContact_Success(t *testing.T) {
 	assert.Equal(t, "JDOE-1", result.ID)
 
 	drainAndAssert(t, srv, "contact:update")
+}
+
+// ---- UpdateContact extension hook ----
+
+func updateFrame(t *testing.T, frames <-chan []byte) string {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case f := <-frames:
+			if strings.Contains(string(f), "contact:update") {
+				return string(f)
+			}
+		case <-deadline:
+			t.Fatal("timeout: no contact:update frame received")
+			return ""
+		}
+	}
+}
+
+func TestUpdateContact_HookEmitsExtension(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	adapter.OnBuildContactUpdate = func(_ registrar.ContactUpdateRequest, enc *nbioxml.Encoder) {
+		start := nbioxml.StartElement{Name: nbioxml.Name{Space: "urn:example:x", Local: "x:upd"}}
+		_ = enc.EncodeToken(start)
+		_ = enc.EncodeToken(start.End())
+		_ = enc.Flush()
+	}
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.UpdateContact(context.Background(), registrar.ContactUpdateRequest{ID: "JDOE-1", Email: "a@example.com"})
+	require.NoError(t, err)
+
+	frame := updateFrame(t, srv.Received)
+	assert.Contains(t, frame, "<epp:extension>")
+	assert.Contains(t, frame, `<x:upd xmlns:x="urn:example:x">`)
+}
+
+func TestUpdateContact_NoHookNoExtension(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.UpdateContact(context.Background(), registrar.ContactUpdateRequest{ID: "JDOE-1", Email: "a@example.com"})
+	require.NoError(t, err)
+
+	assert.NotContains(t, updateFrame(t, srv.Received), "extension")
+}
+
+func TestUpdateContact_HookWritingNothingNoExtension(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	adapter.OnBuildContactUpdate = func(registrar.ContactUpdateRequest, *nbioxml.Encoder) {}
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.UpdateContact(context.Background(), registrar.ContactUpdateRequest{ID: "JDOE-1", Email: "a@example.com"})
+	require.NoError(t, err)
+
+	assert.NotContains(t, updateFrame(t, srv.Received), "extension")
 }
 
 // ---- DeleteContact ----

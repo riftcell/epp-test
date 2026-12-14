@@ -1,0 +1,9 @@
+version: 1
+fixtures:
+  - name: tc-fail-create
+    match:
+      command: domain:create
+      id: "tc-fail-*.example"
+    respond:
+      code: 2400
+      msg: "Command failed (fixture)"

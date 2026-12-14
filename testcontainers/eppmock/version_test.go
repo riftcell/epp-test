@@ -1,0 +1,85 @@
+package eppmock
+
+import (
+	"errors"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestParseVersion(t *testing.T) {
+	good := map[string][3]int{
+		"1.3.0": {1, 3, 0}, "v1.3.0": {1, 3, 0}, "1.3.0-dev+abc123": {1, 3, 0},
+		"1.3.0+abc": {1, 3, 0}, "1.10.2": {1, 10, 2},
+	}
+	for in, want := range good {
+		a, b, c, ok := parseVersion(in)
+		if !ok || [3]int{a, b, c} != want {
+			t.Errorf("parseVersion(%q) = %d.%d.%d ok=%v", in, a, b, c, ok)
+		}
+	}
+	for _, in := range []string{"", "dev", "1.3", "1.3.x", "1.3.0.1", "1.-3.0"} {
+		if _, _, _, ok := parseVersion(in); ok {
+			t.Errorf("parseVersion(%q) ok, want not ok", in)
+		}
+	}
+}
+
+func TestCheckImageVersion(t *testing.T) {
+	const img = "riftcell/epp-mock:v1.2.2"
+	if err := checkImageVersion(img, "", nil); err != nil {
+		t.Errorf("no requires: %v", err)
+	}
+	for _, l := range []string{"1.3.0", "1.3.0-dev+abc", "v1.3.0", "1.4.0", "2.0.0"} {
+		if err := checkImageVersion(img, l, []string{"WithProfile"}); err != nil {
+			t.Errorf("label %q: %v", l, err)
+		}
+	}
+	cases := []struct {
+		label, want string
+		requires    []string
+	}{
+		{"", "WithProfile requires image >= 1.3.0, image riftcell/epp-mock:v1.2.2 reports none", []string{"WithProfile"}},
+		{"1.2.2", "reports 1.2.2", []string{"WithProfile"}},
+		{"dev", "reports dev (unparsable)", []string{"WithProfile"}},
+		{"", "WithMode requires", []string{"WithMode", "WithSeed"}},
+	}
+	for _, c := range cases {
+		err := checkImageVersion(img, c.label, c.requires)
+		if err == nil || !errors.Is(err, ErrImageTooOld) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("label %q: err = %v, want contains %q", c.label, err, c.want)
+		}
+	}
+}
+
+func TestMinVersion(t *testing.T) {
+	want := []string{"WithMode", "WithProfile", "WithSeed", "WithFixtures", "WithReplay", "WithReplayStrict", "WithClockStart", "WithStateScope", "WithAdmin", "WithAdminToken"}
+	if len(minVersion) != len(want) {
+		t.Errorf("minVersion has %d keys, want %d", len(minVersion), len(want))
+	}
+	for _, k := range want {
+		if minVersion[k] != "1.3.0" {
+			t.Errorf("minVersion[%s] = %q", k, minVersion[k])
+		}
+	}
+}
+
+func TestReleaseVersionMatchesVersionFile(t *testing.T) {
+	b, err := os.ReadFile("../../VERSION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(b)); got != ReleaseVersion {
+		t.Errorf("VERSION file = %q, ReleaseVersion = %q", got, ReleaseVersion)
+	}
+}
+
+func TestDefaultImagePinned(t *testing.T) {
+	got := DefaultImage
+	if got != "riftcell/epp-mock:v"+ReleaseVersion {
+		t.Errorf("DefaultImage = %q, not derived from ReleaseVersion", got)
+	}
+	if want := "riftcell/epp-mock:v1.3.0"; got != want {
+		t.Errorf("DefaultImage = %q, want %q", got, want)
+	}
+}

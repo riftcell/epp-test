@@ -199,7 +199,7 @@ The five fault categories are:
 - **Login failures** — always fail, flap (fail-then-succeed), hang, disconnect (`--login-mode`)
 - **Abrupt disconnection** — pre-greeting, post-greeting, after N ops, or on a specific op
 - **Malformed EPP frames** — length overflow, invalid XML, raw garbage (`--malformed-frame`)
-- **Logical mismatch** — success response naming the wrong resource (`--fault-mismatch`)
+- **Logical mismatch** — success response naming the wrong resource (`--fault-mismatch`; matched by command name, any namespace prefix)
 
 Quick example — test login failure handling:
 

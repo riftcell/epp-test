@@ -1,0 +1,40 @@
+version: 1
+fixtures:
+  - name: retry
+    match:
+      command: domain:create
+      object: domain
+      id: "*.example"
+      extensions: [urn:ietf:params:xml:ns:fee-0.9]
+    responses:
+      - code: 2400
+        msg: "try again {{clTRID}}"
+        delay: 50ms
+      - code: 2400
+  - name: premium
+    match:
+      command: domain:check
+      id: "*.premium.example"
+    respond:
+      code: 1000
+      resData: "<x:y xmlns:x=\"urn:x\">1</x:y>"
+      extension: "<x:z xmlns:x=\"urn:x\"/>"
+  - name: with-effect
+    match:
+      command: "host:*"
+      occurrence: 2
+    effect: core
+    respond:
+      code: 1000
+  - name: raw
+    match:
+      command: poll
+    respond:
+      xml: |
+        <?xml version="1.0" encoding="UTF-8"?>
+        <epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="1000"><msg>raw</msg></result><trID><clTRID>{{clTRID}}</clTRID><svTRID>{{svTRID}}</svTRID></trID></response></epp>
+  - name: other-login
+    match:
+      login: reg-b
+    respond:
+      code: 2201

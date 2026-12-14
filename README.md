@@ -18,7 +18,7 @@ In another terminal, peek at the greeting with nothing but `openssl` (`tail -c +
 ```
 
 ```xml
-<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><greeting><svID>Mock EPP Server</svID><svDate>2026-12-09T10:17:53Z</svDate>…</svcMenu></greeting></epp>
+<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><greeting><svID>Mock EPP Server</svID><svDate>2026-12-09T10:17:53Z</svDate><!-- svcMenu and dcp omitted --></greeting></epp>
 ```
 
 Or run a complete session (greeting, login, domain:check, logout) with the bundled PHP client:
@@ -40,12 +40,12 @@ The server's TLS certificate is self-signed and regenerated on every start, so y
 
 Few open-source EPP test servers exist, so EPP client developers usually test against a registry sandbox, if they can get one. This mock EPP server lets you check offline, locally and in CI that your client gets the 4-byte length framing right (the length includes the header), completes the TLS handshake and the greeting/login/command/logout flow, and survives faults: login failures, delays, disconnects and malformed frames. It works with any language that can open a socket: PHP (for example metaregistrar/php-epp-client), Node, Python, Java, Rust and Go. A DENIC RRI mock server (plain TCP) ships in the same image.
 
-The mock is stateless and always succeeds: info commands return no `resData` and polling is not supported. See [What the mock returns](docs/how-to-docker-mock.md#what-the-mock-returns) before relying on it for response parsing.
+The mock is stateful by default: sessions, in-memory domains, contacts and hosts, a poll queue, transfers, DNSSEC and RGP. `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) restores the v1.2.2 always-succeeds responses. See [What the mock returns](docs/how-to-docker-mock.md#what-the-mock-returns) for the response of every command in both modes.
 
 ## Run the Mock Server with Docker
 
 ```sh
-# EPP over TLS on 127.0.0.1:7700
+# EPP over TLS on 127.0.0.1:7700 (stateful since v1.3.0; add --mode=stateless for v1.2.x behaviour)
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest
 
 # DENIC RRI over plain TCP on 127.0.0.1:7701
@@ -55,7 +55,7 @@ docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:lat
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest --login-mode=always
 ```
 
-The listen address comes from an environment variable, so flags never change it:
+Each setting can come from an environment variable. Fault flags such as `--login-mode` never change the listen address:
 
 | Variable | Image default | Bare binary default |
 | -------- | ------------- | ------------------- |
@@ -63,8 +63,13 @@ The listen address comes from an environment variable, so flags never change it:
 | `RRI_MOCK_ADDR` | `0.0.0.0:7701` | `127.0.0.1:7701` |
 | `EPP_MOCK_MAX_FRAME` | `1048576` | `1048576` |
 | `RRI_MOCK_MAX_FRAME` | `65536` | `65536` |
+| `EPP_MOCK_IDLE_TIMEOUT` | `5m` | `5m` |
+| `EPP_MOCK_MAX_SESSIONS` | `256` | `256` |
+| `EPP_MOCK_MAX_OBJECTS` | `100000` | `100000` |
+| `EPP_MOCK_MAX_QUEUE` | `10000` | `10000` |
+| `EPP_MOCK_MAX_CHECK_NAMES` | `100` | `100` |
 
-An explicit `-addr` / `-max-frame` flag overrides its variable. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php/).
+An explicit `-addr` / `-max-frame` / `-idle-timeout` / `-max-sessions` / `-max-objects` / `-max-queue` / `-max-check-names` flag overrides its variable. The five new limits apply to the EPP mock only. See [How-To: Docker Mock](docs/how-to-docker-mock.md) for wire framing, TLS settings and what the mock returns. Ready-to-run PHP clients are in [`docs/examples/php/`](docs/examples/php).
 
 ### Use in GitHub Actions
 
@@ -104,16 +109,21 @@ go get github.com/riftcell/epp-test/testcontainers/eppmock
 ```go
 func TestMyClient(t *testing.T) {
     ctx := context.Background()
-    epp, err := eppmock.RunEPP(ctx, eppmock.WithArgs("--response-delay=100ms"))
+    epp, err := eppmock.RunEPP(ctx,
+        eppmock.WithMode(eppmock.ModeStateful),
+        eppmock.WithSeed("testdata/seed.yaml"),
+        eppmock.WithAdmin(),
+    )
     if err != nil { t.Fatal(err) }
     testcontainers.CleanupContainer(t, epp)
     addr, err := epp.Addr(ctx) // "host:port", TLS, self-signed cert
     if err != nil { t.Fatal(err) }
-    // point your client at addr
+    // point your client at addr, then restore the seeded registry between tests:
+    if err := epp.Reset(ctx); err != nil { t.Fatal(err) }
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the first is `testcontainers/eppmock/v0.1.0`.
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.2.0`. It defaults to `riftcell/epp-mock:v1.3.0` and returns `ErrImageTooOld` when a v1.3 option is used against an older image. See [How-To: Testcontainers](docs/how-to-testcontainers.md).
 
 ## Test your own Go client
 
@@ -186,11 +196,16 @@ go test -tags unit ./...
 | ----- | ----------- |
 | [Getting Started](docs/getting-started.md) | Install, configure, and run your first test in under 10 minutes |
 | [How-To: Docker Mock](docs/how-to-docker-mock.md) | Test a client in any language (e.g. PHP) against the `riftcell/epp-mock` image |
+| [How-To: Testcontainers](docs/how-to-testcontainers.md) | Start the mock from Go tests: modes, profiles, seed, fixtures, replay, admin and Reset |
+| [How-To: Seed and Reset](docs/how-to-seed-and-reset.md) | Seed files, reset, clock control and the admin API |
 | [How-To: Domains](docs/how-to-domains.md) | Domain lifecycle: check, create, info, update, renew, transfer, delete |
 | [How-To: Contacts](docs/how-to-contacts.md) | Contact lifecycle: create, info, update, delete, domain association |
 | [How-To: Hosts](docs/how-to-hosts.md) | Host lifecycle: create subordinate nameserver, info, update glue, delete |
 | [How-To: Polling](docs/how-to-polling.md) | EPP message queue: trigger, wait, assert content, ack, verify empty |
+| [How-To: Response Fixtures](docs/how-to-fixtures.md) | Override matched EPP responses with YAML fixtures: sequences, templates, state effects, lint |
+| [How-To: Record and Replay](docs/how-to-record-replay.md) | Import client wire logs into redacted recordings, lint them, replay them as fixtures |
 | [How-To: DENIC RRI](docs/how-to-denic-rri.md) | DENIC-specific RRI operations: TRANSIT, AUTHINFO1/AUTHINFO2, info, delete |
+| [Registry Profiles](docs/profiles/README.md) | `--profile nicat\|internetx\|eurid`: documentation-based, not OT&E-verified registry profiles and their evidence ledger |
 | [Config Reference](docs/config-reference.md) | Every `RegistrarConfig` field with env var, type, default, and validation |
 | [Architecture](docs/architecture.md) | 4-layer diagram and how to add a new registrar |
 | [Go client example](examples/goclient/client_test.go) | Compiling `DomainChecker` adapter tested against the in-process mock |
@@ -207,7 +222,7 @@ go test -tags unit ./...
 | `go test ./...` | Compile-time assertions only (no network, no mock servers) |
 | `go test -tags unit ./...` | Full unit suite using in-process mock servers (offline, fast) |
 | `make mock-epp-server` / `make mock-rri-server` | Long-running mock server in a separate process for manual integration testing |
-| `docker run -p 7700:7700 riftcell/epp-mock:latest` | Same mock server from Docker, for clients in any language (see [Docker Mock](docs/how-to-docker-mock.md)) |
+| `docker run -p 7700:7700 riftcell/epp-mock:latest` | Same mock server from Docker, for clients in any language; stateful by default, `--mode=stateless` for v1.2.x behaviour (see [Docker Mock](docs/how-to-docker-mock.md)) |
 | `go test -tags integration ./...` | Integration suite against OT&E endpoints (requires credentials) |
 
 See [How-To: Integration Testing](docs/how-to-integration-testing.md) for a detailed walkthrough of all three tiers, including Docker Compose examples.
@@ -223,11 +238,16 @@ Every push and pull request to `main` runs the CI workflow defined in [`.github/
 | Compile check | `make test` |
 | Unit tests | `make test-unit` |
 | Lint | `make lint` |
+| Fuzz | `make fuzz` runs each fuzz target for `FUZZTIME` (default 30s); seed corpora already run in `make test-unit` |
 | Vulnerability scan | `make govulncheck` |
-| Testcontainers module tests | `make test-testcontainers` |
+| Simulator race run | `make test-simulator` (`-race` on `internal/eppsim` and `pkg/mock/epp`) |
+| Golden suite | `make test-golden` |
+| Mock image smoke test (stateful and stateless) | `make test-smoke` with `EPP_SMOKE_ADDR` and `EPP_SMOKE_MODE` set against a running mock |
+| Testcontainers module tests | `make test-testcontainers` (uses `EPPMOCK_IMAGE` if set) |
+| Testcontainers tests against local images | `make test-testcontainers-local` |
 | Mock image services smoke test | see [docs/how-to-docker-mock.md#github-actions](docs/how-to-docker-mock.md#github-actions) (`docker run` equivalents) |
 
-CI runs the offline `unit`-tagged suite against in-process mock servers, plus two Docker jobs: a smoke test of the published `riftcell/epp-mock` image as GitHub Actions service containers, and the Testcontainers module tests. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
+CI runs the offline `unit`-tagged suite against in-process mock servers. It also builds the mock image once from the branch with a dev version label and uses that image (not the published one) in the Docker jobs: a smoke test in both modes (stateful and stateless: openssl greeting, the PHP examples and a Go create/info/delete sequence), a `-race` simulator job with the golden suite, and the Testcontainers module tests. Integration tests (`make test-integration`, `./run-integration.sh`) are **not** run in CI because they need OT&E credentials and network access to registrar sandboxes; run them locally or in a separate credentialed pipeline.
 
 Unit test reports (`junit.xml`, `report.json`, `report.txt`, `report.html`) are uploaded as the `unit-test-reports` artifact on every run, including failures.
 
@@ -237,4 +257,4 @@ Unit test reports (`junit.xml`, `report.json`, `report.txt`, `report.html`) are 
 github.com/riftcell/epp-test
 ```
 
-Requires Go 1.26.11 or later.
+Requires Go 1.26.12 or later.

@@ -34,3 +34,19 @@ func ExampleMockEPPServer() {
 	fmt.Println(srv.Addr() != "")
 	// Output: true
 }
+
+// ExampleNewSimServer demonstrates the stateful simulator: seed it, move the clock, then Reset.
+// In a real test function pass *testing.T instead of exampleStub.
+func ExampleNewSimServer() {
+	tb := &exampleStub{}
+	defer tb.runCleanup()
+
+	sim := epp.NewSimServer(tb, epp.WithSeedYAML([]byte("domains: []\n")))
+	now, _ := sim.AdvanceBy("+1y")
+	fmt.Println(now.Year())
+	_ = sim.Reset()
+	fmt.Println(sim.Now().Year())
+	// Output:
+	// 2027
+	// 2026
+}

@@ -20,8 +20,13 @@ steps:
   - name: create_contact
     op: create_contact
     params:
+      # Phase 12: id, city and country_code are required by a stateful server (RFC 5733 §3.2.1);
+      # the scripted mock ignores them.
+      id: "conf-dom-c"
       name: "Test User"
       email: "test@example.com"
+      city: "Vienna"
+      country_code: "AT"
       auth_info: "authTest123"
     expect:
       code: 1000
@@ -67,7 +72,8 @@ steps:
       name: conformance.example
       op: query
     expect:
-      code: 1000
+      # Phase 12: 2301 (no pending transfer) on a stateful server; the scripted mock answers 1000.
+      codes: [1000, 2301]
 
   - name: delete
     op: delete_domain

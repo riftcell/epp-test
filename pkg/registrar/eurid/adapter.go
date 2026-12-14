@@ -25,6 +25,19 @@ const (
 	dnsQualityNS = "urn:ietf:params:xml:ns:dnsQuality-2.0"  // dnsQuality-2.0
 )
 
+// ContactExtNS is the contact-ext-1.3 namespace; key for ContactCreateRequest.Extensions.
+const ContactExtNS = contactExtNS
+
+// ExtensionURIs returns the five EURid extension namespaces this adapter declares, in a stable order.
+func ExtensionURIs() []string {
+	return []string{contactExtNS, domainExtNS, nsgroupNS, homoglyphNS, dnsQualityNS}
+}
+
+// ContactExt carries contact-ext-1.3 values: put it (or a pointer) in ContactCreateRequest.Extensions[ContactExtNS].
+type ContactExt struct {
+	Type string // registrant (default), billing, tech or onsite
+}
+
 // EURidAdapter is the EURid (.eu) EPP registrar adapter (REG-04).
 //
 // It wraps GenericEPPAdapter and wires stub hooks for EURid's five extension
@@ -52,26 +65,32 @@ func NewEURidAdapter(cfg config.RegistrarConfig, opts ...epp.Option) (*EURidAdap
 
 // buildContactExt is the OnBuildContactCreate hook for EURid.
 //
-// Phase 3 stub: writes a self-closing <contact-ext:create> element for
-// the contact-ext-1.3 namespace. Real field content (e.g., naturalPerson,
-// whoisEmail, vatNo) is populated from OT&E discovery (REG-04).
+// It writes contact-ext:create with a contact-ext:type taken from
+// Extensions[ContactExtNS] (ContactExt value or pointer), defaulting to
+// registrant. The prefix is declared via Name.Space so nbio/xml emits a correct
+// xmlns:contact-ext attribute. Shape follows the mock's eurid profile
+// (documentation-based, not OT&E-verified).
 func buildContactExt(req registrar.ContactCreateRequest, enc *nbioxml.Encoder) {
-	// req fields will be read by the real implementation; unused in this stub.
-	_ = req
-
-	// contact-ext-1.3 stub element.
-	start := nbioxml.StartElement{
-		Name: nbioxml.Name{
-			Space: contactExtNS,
-			Local: "create",
-		},
-		Attr: []nbioxml.Attr{
-			{Name: nbioxml.Name{Local: "xmlns:contact-ext"}, Value: contactExtNS},
-		},
+	typ := "registrant"
+	switch v := req.Extensions[ContactExtNS].(type) {
+	case ContactExt:
+		if v.Type != "" {
+			typ = v.Type
+		}
+	case *ContactExt:
+		if v != nil && v.Type != "" {
+			typ = v.Type
+		}
 	}
-	_ = enc.EncodeToken(start)       //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
-	_ = enc.EncodeToken(start.End()) //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
-	_ = enc.Flush()                  //nolint:errcheck // hook best-effort flush; calling adapter propagates any XML error via Encode result
+
+	root := nbioxml.StartElement{Name: nbioxml.Name{Space: contactExtNS, Local: "contact-ext:create"}}
+	typeEl := nbioxml.StartElement{Name: nbioxml.Name{Local: "contact-ext:type"}}
+	_ = enc.EncodeToken(root)                  //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
+	_ = enc.EncodeToken(typeEl)                //nolint:errcheck // see above
+	_ = enc.EncodeToken(nbioxml.CharData(typ)) //nolint:errcheck // see above
+	_ = enc.EncodeToken(typeEl.End())          //nolint:errcheck // see above
+	_ = enc.EncodeToken(root.End())            //nolint:errcheck // see above
+	_ = enc.Flush()                            //nolint:errcheck // hook best-effort flush; calling adapter propagates any XML error via Encode result
 }
 
 // buildDomainExt is the OnBuildDomainCreate hook for EURid.
@@ -85,26 +104,14 @@ func buildDomainExt(req registrar.DomainCreateRequest, enc *nbioxml.Encoder) {
 
 	// domain-ext-2.4 stub element.
 	domStart := nbioxml.StartElement{
-		Name: nbioxml.Name{
-			Space: domainExtNS,
-			Local: "create",
-		},
-		Attr: []nbioxml.Attr{
-			{Name: nbioxml.Name{Local: "xmlns:domain-ext"}, Value: domainExtNS},
-		},
+		Name: nbioxml.Name{Space: domainExtNS, Local: "domain-ext:create"},
 	}
 	_ = enc.EncodeToken(domStart)       //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
 	_ = enc.EncodeToken(domStart.End()) //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
 
 	// nsgroup-1.1 stub element.
 	nsgStart := nbioxml.StartElement{
-		Name: nbioxml.Name{
-			Space: nsgroupNS,
-			Local: "create",
-		},
-		Attr: []nbioxml.Attr{
-			{Name: nbioxml.Name{Local: "xmlns:nsgroup"}, Value: nsgroupNS},
-		},
+		Name: nbioxml.Name{Space: nsgroupNS, Local: "nsgroup:create"},
 	}
 	_ = enc.EncodeToken(nsgStart)       //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
 	_ = enc.EncodeToken(nsgStart.End()) //nolint:errcheck // hook writes to in-memory encoder; errors are deferred to enc.Flush(), see CONVENTIONS.md §3
