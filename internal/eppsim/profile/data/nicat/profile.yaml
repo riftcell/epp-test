@@ -1,0 +1,9 @@
+# nicat registry profile data (Phase 15). Rules cite ids in ledger.yaml.
+name: nicat
+ext_uris:
+  - uri: http://www.nic.at/xsd/at-ext-verification-1.0
+    rules: [nicat.greeting.exturi]
+defaults:
+  transfer_immediate:
+    value: true
+    rules: [nicat.transfer.immediate]

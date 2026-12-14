@@ -1,6 +1,6 @@
 module github.com/riftcell/epp-test/testcontainers/eppmock
 
-go 1.26.11
+go 1.26.12
 
 require github.com/testcontainers/testcontainers-go v0.45.0
 

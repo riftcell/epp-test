@@ -26,6 +26,10 @@ go run ./cmd/mock-epp-server --fault-profile=fault-profile.yaml
 | Flag | Server | Default | Description |
 |------|--------|---------|-------------|
 | `-addr=<host:port>` | EPP, RRI | EPP `127.0.0.1:7700`, RRI `127.0.0.1:7701` | Listen address. Defaults to `$EPP_MOCK_ADDR` / `$RRI_MOCK_ADDR` when set (the Docker image sets them to `0.0.0.0:<port>`). |
+| `-mode=<mode>` | EPP | `stateful` | `stateful` or `stateless` (v1.2.2 behaviour). Defaults to `$EPP_MOCK_MODE`. |
+| `-auth=<mode>` | EPP | `any` | `any` or `strict`. Defaults to `$EPP_MOCK_AUTH`. |
+| `-auth-file=<path>` | EPP | none | YAML users file for `-auth strict`. Defaults to `$EPP_MOCK_AUTH_FILE`. |
+| `-strict-services` | EPP | `false` | Reject undeclared services. Defaults to `$EPP_MOCK_STRICT_SERVICES`. |
 | `-san=<names>` | EPP | `""` | Comma-separated extra hostnames or IPs for the self-signed certificate (always valid for `localhost` and `127.0.0.1`), e.g. a Docker Compose service name. |
 
 With the `riftcell/epp-mock` image the listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (`0.0.0.0`), so you can append fault flags without `-addr`.
@@ -41,7 +45,7 @@ With the `riftcell/epp-mock` image the listen address comes from `EPP_MOCK_ADDR`
 | `--response-delay=<dur>` | `""` | Sleep before every non-login response (e.g. `200ms`) |
 | `--disconnect-after=<N>` | `0` | Close connection after N operations; `0` = disabled |
 | `--malformed-frame=<kind>` | `""` | `length_overflow` \| `invalid_xml` \| `garbage` (EPP only) |
-| `--fault-mismatch=<op>` | `""` | Op substring triggering a mismatch response (EPP only, e.g. `domain:create`) |
+| `--fault-mismatch=<op>` | `""` | Command that gets a mismatch response (EPP only), e.g. `domain:create`. Matched by command name regardless of namespace prefix; see [Matching operations](#matching-operations) |
 
 ### RRI Server (6 fault flags)
 
@@ -146,6 +150,30 @@ go run ./cmd/mock-epp-server --response-delay=100ms --fault-profile=slow-create.
 
 ---
 
+## Matching operations
+
+The `match` value of a `per_op` rule and the `--fault-mismatch` flag select commands by name, not by text in the request:
+
+- Names are `domain|contact|host` combined with `check|info|create|update|delete|renew|transfer` (for example `domain:create`), plus `poll`.
+- Matching works for `domain:`, any other prefix (`d:`) and default-namespace clients, because commands are recognised by namespace URI.
+- `*` globs work on either side: `domain:*`, `*:create`, or `*` for every classified command.
+- Any other value (for example `example.com` or `check`) is matched as a substring of the raw request XML, as in v1.2.x, so existing profiles keep working.
+- `login`, `logout` and `hello` cannot be targeted by name; use `--login-mode` for login faults. `hello` still counts toward `--disconnect-after`.
+- Frames rejected with result 2001 (DOCTYPE, processing instruction, nesting deeper than 64) never reach the fault engine and do not count toward any fault.
+- Behaviour note: a legacy `match: "*"` never matched in v1.2.2; it now matches every classified command.
+
+```yaml
+per_op:
+  - match: "*:create"      # domain:create, contact:create and host:create
+    mismatch: true
+```
+
+### Faults and fixtures
+
+Faults run first, so a delay or disconnect applies even when a response fixture matches, and a mismatch fault beats a fixture on the same command. `--fault-mismatch poll` has never affected poll, so poll fixtures still apply under it. See [how-to-fixtures.md](how-to-fixtures.md#precedence-and-pipeline).
+
+---
+
 ### 5. Malformed EPP Frames (EPP only)
 
 **Simulates:** a server implementation bug, wire-level data corruption, or an unexpected protocol version.
@@ -211,7 +239,7 @@ disconnect_at: ""
 
 disconnect_after: 0        # close after N non-login operations; 0 = disabled
 malformed_frame: ""        # EPP only: length_overflow | invalid_xml | garbage
-fault_mismatch: ""         # EPP only: op substring (e.g. "domain:create")
+fault_mismatch: ""         # EPP only: command name or glob (e.g. "domain:create"); other values match raw XML
 
 per_op:
   - match: "domain:check"
@@ -283,6 +311,19 @@ go run ./cmd/mock-epp-server \
   --fault-profile=flap-then-succeed.yaml \
   --connect-delay=5s
 ```
+
+---
+
+## Faults in stateful mode
+
+All flags and profiles work in both modes. In stateful mode (the default for EPP):
+
+- `--login-mode` takes precedence over real auth when it denies, hangs or disconnects. The successful attempt of `flap` still goes through `--auth strict`.
+- `--login-mode always` answers `2200 Authentication error`. Stateless mode keeps "Authentication error; server closing connection".
+- A repeat login in a logged-in session gets `2002` and does not count as a flap attempt.
+- Login and logout never count toward `--disconnect-after`. Commands rejected with `2002` before login do count.
+- Mismatch replaces only responses that would have succeeded. It never replaces a `2002`, `2307`, `2103` or `2306`.
+- Malformed-frame faults never affect login responses.
 
 ---
 

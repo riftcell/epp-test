@@ -152,3 +152,70 @@ func TestDomainLifecycle(t *testing.T) {
     runner.RunMatrix(t, "domain_lifecycle.yaml", regs)
 }
 ```
+
+## Domain lifecycle on the stateful mock server
+
+The mock server (default `--mode=stateful`) keeps real domain, contact and host state. The rules below are what it enforces; result codes are listed in [result-codes.md](result-codes.md). `domain:transfer` arrives in Phase 11.
+
+### Creating objects in order
+
+Create the contact first, then any hosts, then the domain. A domain needs a registrant and either no nameservers or 2 to 13 `hostObj` nameservers; `hostAttr` is refused with 2102, and unknown registrant, contacts or hosts give 2303.
+
+```xml
+<domain:create xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">
+  <domain:name>example.com</domain:name>
+  <domain:period unit="y">1</domain:period>
+  <domain:ns>
+    <domain:hostObj>ns1.example.net</domain:hostObj>
+    <domain:hostObj>ns2.example.net</domain:hostObj>
+  </domain:ns>
+  <domain:registrant>reg-1</domain:registrant>
+  <domain:authInfo><domain:pw>secret</domain:pw></domain:authInfo>
+</domain:create>
+```
+
+Subordinate hosts (`ns1.example.com` under `example.com`) need their parent domain and an address. Create the domain without nameservers, create `ns1.example.com` with an address, then update the domain to add it.
+
+### What domain:info returns
+
+Elements appear in this order: name, roid, status, registrant, contact, ns, host, clID, crID, crDate, upID and upDate (after the first update or renew), exDate, authInfo. authInfo is returned to the sponsoring registrar, or to anyone supplying the correct authInfo; a wrong one gives 2202. When the domain has DS records the response also carries a `secDNS:infData` extension, and during RGP an `rgp:infData` extension; see [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md). The `hosts` attribute on `domain:name` is `all` (default, nameservers plus subordinate hosts), `del` (nameservers only), `sub` (subordinate hosts only) or `none`.
+
+### Statuses
+
+`ok` and `inactive` are derived: `inactive` when the domain has no nameservers, otherwise `ok`. Client statuses (`clientUpdateProhibited`, `clientDeleteProhibited`, `clientRenewProhibited`, `clientHold`, ...) can be added and removed with update; a prohibition blocks the matching command with 2304, but an update that removes `clientUpdateProhibited` is allowed. Server statuses are set only through the in-process API (`SetServerStatus`/`ClearServerStatus`) until Phase 12; `serverUpdateProhibited` blocks every update, including one that would remove a server status. Clients cannot add or remove `ok`, `inactive`, `linked`, `pendingDelete` or server statuses (2306). A `pendingDelete` domain refuses update, renew and delete with 2304.
+
+### Renew
+
+```xml
+<domain:renew xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">
+  <domain:name>example.com</domain:name>
+  <domain:curExpDate>2027-01-15</domain:curExpDate>
+  <domain:period unit="y">1</domain:period>
+</domain:renew>
+```
+
+`curExpDate` is required (2003 when missing) and must match the current expiry date (2306 otherwise). The period is 1-10 years or 12-120 months, and the new expiry may not be more than 10 years after the current virtual time (2306). Dates clamp to month end: Feb 29 + 1 year = Feb 28, and renewing monthly drifts (Jan 31 -> Feb 28 -> Mar 28). A renew sets upID and upDate.
+
+### Delete
+
+A domain with subordinate hosts cannot be deleted (2305, extValue names the first host). With `--delete-grace=0` (default) delete answers 1000 and the domain is gone. With a positive grace, delete answers 1001 and the domain becomes `pendingDelete`: info and check still work, update, renew and delete give 2304, and the domain is purged once the virtual clock passes the delete time plus the grace (the purge runs on the next command). A `pendingDelete` domain keeps its contact and host references, so those stay `linked` until the purge. With `--rgp` the delete instead starts the RFC 3915 redemption grace period and the domain can be restored; see [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md).
+
+### Linked contacts and hosts
+
+`linked` appears on a contact or host automatically while any domain references it (as registrant, contact or nameserver) and disappears when the last reference goes; it can appear alongside `ok`. Deleting a referenced contact or host gives 2305 and extValue names the first referencing domain. Renaming a host is reflected in the `ns` list of domain info for every domain that uses it.
+
+### Transfer
+
+A registrar other than the sponsor requests a transfer with `domain:transfer op="request"` and the domain's authInfo. The optional period defaults to 1 year.
+
+- Request answers 1001 and the domain gets `pendingTransfer`. Errors: 2202 wrong authInfo, 2003 missing authInfo, 2106 the requester already sponsors the domain, 2300 a transfer is already pending, 2304 the domain is transfer-prohibited or in `pendingDelete`, 2306 a bad period or more than 10 years.
+- While a transfer is pending, update, renew and delete by the sponsor answer 2304, and `ok` is not shown in the statuses.
+- The sponsor approves or rejects. The requester cancels. Either party can query (the pending record, or the last record afterwards). Anyone else gets 2201. 2301 means nothing is pending, or the domain was never transferred.
+- Every successful transfer response carries `domain:trnData`: 1001 for the request, 1000 for approve, reject, cancel and query. A missing or unknown op answers 2001.
+- Completion moves `clID` to the requester, sets `trDate`, and extends `exDate` by the period using the renew month-end rules. Subordinate hosts move with the domain. authInfo is regenerated and only the new sponsor sees it. Statuses are kept and contacts do not move.
+- Reject and cancel only clear `pendingTransfer`.
+- Auto-approval happens after `--transfer-window` (default 15s, `0` disables) on the virtual clock. It is evaluated on the next command, with acDate, trDate and qDate equal to request time + window. While the window is 0, the pending acDate equals reDate.
+- `contact:transfer` and `host:transfer` answer 2101, because the registry does not support them.
+- With the default frozen clock the window only elapses when the clock is advanced. Use `--clock=running` to make the virtual clock follow real time so auto-approval happens without clock control (Phase 12 adds clock control over the admin interface).
+
+Transfers between two registrars need `--state-scope=global`. Each step also queues a poll message, see [how-to-polling.md](how-to-polling.md#poll-queue-on-the-stateful-mock-server).

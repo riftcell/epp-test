@@ -91,3 +91,39 @@ go test -tags unit -run TestPollLifecycle ./scenarios/conformance/
 EPP_REGISTRARS_INTERNETX_PASSWORD=secret \
   go test -tags integration -run TestPollLifecycle/internetx ./scenarios/conformance/
 ```
+
+## Poll queue on the stateful mock server
+
+In stateful mode (the default) the mock keeps one FIFO poll queue per registrar. The queue lives in the registry. Under `--state-scope=registrar` or `connection` each registrar only sees its own registry, so transfers between two registrars need `--state-scope=global`.
+
+- `poll req` answers 1301 with `<msgQ count id><qDate/><msg/></msgQ>` and the head message, or 1300 when the queue is empty. It repeats the same head message until you ack it.
+- `poll ack` of the head msgID answers 1000 with `<msgQ count="N" id="acked"/>`. The count is 0 when the queue becomes empty.
+- Acking any other msgID answers 2303. A missing msgID answers 2003.
+- msgIDs are 1, 2, 3 and so on, per registry and shared across registrars, so a single queue can have gaps.
+- Transfer messages use these texts: "Transfer requested.", "Transfer approved.", "Transfer auto-approved.", "Transfer rejected." and "Transfer cancelled.". Each carries a `domain:trnData` element in `resData`.
+- `--max-queue` limits the queue size. When the queue is full, new messages are dropped and logged. The transfer itself still succeeds.
+- `--poll-piggyback` adds `<msgQ count id/>` to every response after login, including error responses, while the queue is non-empty. It is never added to the greeting, login or logout. The count reflects the queue after the command ran.
+- Go tests can call `Registry.Enqueue` in-process to place their own messages.
+
+Example 1301 response for a transfer request:
+
+```xml
+<response>
+  <result code="1301"><msg>Command completed successfully; ack to dequeue</msg></result>
+  <msgQ count="1" id="1">
+    <qDate>2026-01-15T10:00:00Z</qDate>
+    <msg>Transfer requested.</msg>
+  </msgQ>
+  <resData>
+    <domain:trnData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0">
+      <domain:name>example.com</domain:name>
+      <domain:trStatus>pending</domain:trStatus>
+      <domain:reID>registrar-b</domain:reID>
+      <domain:reDate>2026-01-15T10:00:00Z</domain:reDate>
+      <domain:acID>registrar-a</domain:acID>
+      <domain:acDate>2026-01-15T10:00:15Z</domain:acDate>
+      <domain:exDate>2027-01-15T10:00:00Z</domain:exDate>
+    </domain:trnData>
+  </resData>
+</response>
+```

@@ -1,0 +1,86 @@
+profile: internetx
+rules:
+  - id: internetx.greeting.exturi.fee
+    confidence: inferred
+    description: "The greeting advertises the RFC 8748 fee-1.0 namespace from InterNetX's schema set."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "src/main/resources/xsd/rfc8748_fee_extension.xsd targetNamespace"
+      retrieved: 2026-12-11
+  - id: internetx.greeting.exturi.domainrobot
+    confidence: inferred
+    description: "The greeting advertises the domainrobot ext-1.0 namespace from InterNetX's schema set."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "src/main/resources/xsd/ext_domainrobot.xsd targetNamespace"
+      retrieved: 2026-12-11
+  - id: internetx.fee.namespace
+    confidence: documented
+    description: "Fee check uses RFC 8748 fee-1.0 (urn:ietf:params:xml:ns:epp:fee-1.0) as vendored from InterNetX's schema set."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "src/main/resources/xsd/rfc8748_fee_extension.xsd"
+      retrieved: 2026-12-11
+  - id: internetx.fee.commands
+    confidence: documented
+    description: "fee:check needs 1+ command named create|renew|transfer|restore|update|delete|custom with an optional period of 1-99 y|m."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "rfc8748_fee_extension.xsd commandType / domain:periodType"
+      retrieved: 2026-12-11
+  - id: internetx.fee.currency
+    confidence: guess
+    description: "Prices are quoted in EUR only; other currencies get 2306."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "no price data published; currency chosen for a German registrar"
+      retrieved: 2026-12-11
+  - id: internetx.fee.standard
+    confidence: guess
+    description: "Standard prices are fixed placeholders per TLD and command from embedded YAML; restore is not multiplied by years and update/delete/custom are 0.00. Exact prices belong in Phase 14 fixtures."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "no price data published"
+      retrieved: 2026-12-11
+  - id: internetx.fee.premium
+    confidence: guess
+    description: "Names whose first label starts with premium- are returned with class premium and a 500.00 price."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc8748
+      section: "3.4 Classes (premium)"
+      retrieved: 2026-12-11
+  - id: internetx.domainrobot.namespace
+    confidence: documented
+    description: "The domainrobot ext-1.0 contact extension (root element contact) is accepted on contact create and update."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "src/main/resources/xsd/ext_domainrobot.xsd"
+      retrieved: 2026-12-11
+  - id: internetx.domainrobot.strict
+    confidence: documented
+    description: "contact/strict is an optional xs:boolean; other values get 2005. The XSD marks no contact field mandatory."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd contactType/strict"
+      retrieved: 2026-12-11
+  - id: internetx.contact.voice.required
+    confidence: guess
+    description: "A contact needs a voice number. Tightening beyond RFC 5733: the InterNetX XSD marks no contact field mandatory."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd (all contactType children minOccurs=0)"
+      retrieved: 2026-12-11
+  - id: internetx.contact.cc.format
+    confidence: guess
+    description: "cc must be two upper-case letters (2306). Tightening beyond the XSD."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd (all contactType children minOccurs=0)"
+      retrieved: 2026-12-11
+  - id: internetx.contact.email.format
+    confidence: guess
+    description: "email must look like local@domain.tld (2306). Tightening beyond the XSD."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd (all contactType children minOccurs=0)"
+      retrieved: 2026-12-11

@@ -2,10 +2,12 @@
 # requires OT&E credentials and network access to real registrar sandboxes,
 # so it is deliberately excluded from this workflow — run it locally or in a
 # separate credentialed pipeline (see README.md for the local command).
-# The docker-mock-services job pulls the public riftcell/epp-mock image (network
-# required) and is the executable proof of the service-container snippet in
-# README.md and docs/how-to-docker-mock.md. The testcontainers job runs the nested
-# testcontainers/eppmock module tests against Docker on the runner.
+# The `image` job builds the mock-servers image once from the branch (dev VERSION
+# label) and every Docker job (docker-mock-services, testcontainers) loads and
+# uses that image. There are no Docker Hub pulls of the mock image and no
+# registry secrets: publishing is manual (see RELEASING.md).
+# The simulator job runs the EPP simulator and in-process mock with -race plus the
+# golden suite; build-test runs the remaining unit packages.
 name: CI
 
 on:
@@ -44,7 +46,11 @@ jobs:
 
       - run: make test
 
-      - run: make test-unit
+      - name: Install xmllint (XSD validation tests)
+        run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+
+      # Simulator packages are covered (with -race) by the simulator job.
+      - run: make test-unit-rest
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -99,24 +105,72 @@ jobs:
 
       - run: make govulncheck
 
-  docker-mock-services:
+  # Builds the mock-servers image once from the branch; Docker jobs load it from the artifact.
+  image:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    services:
-      epp-mock:
-        image: riftcell/epp-mock:latest
-        ports: ["7700:7700"]
-      rri-mock:
-        image: riftcell/epp-mock:latest
-        ports: ["7701:7701"]
-        options: --entrypoint /mock-rri-server
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+
+      - name: Compute dev version
+        id: ver
+        run: echo "version=$(make -s print-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Build labelled image
+        run: docker build --target mock-servers --build-arg VERSION="${{ steps.ver.outputs.version }}" -t epp-mock:ci .
+
+      - name: Build unlabelled image (old-image gate test)
+        run: docker build --target mock-servers --build-arg VERSION= -t epp-mock:ci-unlabelled .
+
+      - name: Verify version and label
+        run: |
+          test "$(docker run --rm epp-mock:ci --version)" = "mock-epp-server ${{ steps.ver.outputs.version }}"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' epp-mock:ci)" = "${{ steps.ver.outputs.version }}"
+
+      - name: Save images
+        run: docker save epp-mock:ci epp-mock:ci-unlabelled -o epp-mock-images.tar
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: epp-mock-images
+          path: epp-mock-images.tar
+          retention-days: 1
+
+  # No `services:` block: services start before steps and cannot use an image built in the workflow.
+  docker-mock-services:
+    name: docker-mock-services (${{ matrix.mode }})
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [stateful, stateless]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: epp-mock-images
+
+      - run: docker load -i epp-mock-images.tar
+
+      - name: Start the mock servers
+        run: |
+          docker run -d --name epp-mock -p 7700:7700 -e EPP_MOCK_MODE=${{ matrix.mode }} epp-mock:ci
+          docker run -d --name rri-mock -p 7701:7701 --entrypoint /mock-rri-server epp-mock:ci
 
       - name: Wait for the mock servers
         run: |
           timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7700) 2>/dev/null; do sleep 1; done'
           timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7701) 2>/dev/null; do sleep 1; done'
+
+      - name: Startup banner
+        run: |
+          docker logs epp-mock 2>&1 | tee banner.log
+          head -1 banner.log | grep -q 'mock-epp-server listening on'
+          grep -q 'mode=${{ matrix.mode }}' banner.log
+          grep -q 'version=' banner.log
 
       - name: EPP greeting over TLS
         run: |
@@ -140,7 +194,21 @@ jobs:
           grep -q '^login: success' rri.out
           grep -q '^logout: success' rri.out
 
-  testcontainers:
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: EPP sequence (${{ matrix.mode }})
+        run: EPP_SMOKE_MODE=${{ matrix.mode }} make test-smoke
+
+      - name: Container logs
+        if: failure()
+        run: |
+          docker logs epp-mock
+          docker logs rri-mock
+
+  simulator:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -148,8 +216,43 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            testcontainers/eppmock/go.sum
+
+      - name: Install xmllint (XSD validation tests)
+        run: sudo apt-get update && sudo apt-get install -y libxml2-utils
+
+      - name: "Race run: internal/eppsim and pkg/mock/epp"
+        run: make test-simulator
+
+      - name: Golden suite
+        run: make test-golden
+
+  testcontainers:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: epp-mock-images
+
+      # Testcontainers does not pull an image that already exists locally.
+      - run: docker load -i epp-mock-images.tar
+
+      - uses: actions/setup-go@v5
+        with:
           go-version-file: testcontainers/eppmock/go.mod
           cache: true
           cache-dependency-path: testcontainers/eppmock/go.sum
 
-      - run: make test-testcontainers
+      - name: Testcontainers module tests against the branch image
+        run: make test-testcontainers
+        env:
+          EPPMOCK_IMAGE: epp-mock:ci
+          EPPMOCK_UNLABELLED_IMAGE: epp-mock:ci-unlabelled

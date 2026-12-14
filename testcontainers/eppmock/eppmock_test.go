@@ -6,8 +6,11 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/binary"
+	"errors"
 	"io"
 	"net"
+	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +21,25 @@ import (
 )
 
 const ioTimeout = 10 * time.Second
+
+// testImage returns the image under test: $EPPMOCK_IMAGE or the module default.
+func testImage(t *testing.T) string {
+	t.Helper()
+	if img := os.Getenv("EPPMOCK_IMAGE"); img != "" {
+		return img
+	}
+	return eppmock.DefaultImage
+}
+
+// unlabelledImage returns an image without a version label, or skips.
+func unlabelledImage(t *testing.T) string {
+	t.Helper()
+	img := os.Getenv("EPPMOCK_UNLABELLED_IMAGE")
+	if img == "" {
+		t.Skip("EPPMOCK_UNLABELLED_IMAGE not set; run make test-testcontainers-local")
+	}
+	return img
+}
 
 func dialEPP(t *testing.T, addr string) *tls.Conn {
 	t.Helper()
@@ -94,6 +116,7 @@ func startEPP(t *testing.T, opts ...eppmock.Option) string {
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
+	opts = append([]eppmock.Option{eppmock.WithImage(testImage(t))}, opts...)
 	c, err := eppmock.RunEPP(ctx, opts...)
 	if c != nil {
 		testcontainers.CleanupContainer(t, c)
@@ -151,7 +174,7 @@ func TestRunRRI_Login(t *testing.T) {
 	testcontainers.SkipIfProviderIsNotHealthy(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c, err := eppmock.RunRRI(ctx)
+	c, err := eppmock.RunRRI(ctx, eppmock.WithImage(testImage(t)))
 	if c != nil {
 		testcontainers.CleanupContainer(t, c)
 	}
@@ -182,5 +205,164 @@ func TestRunRRI_Login(t *testing.T) {
 	writeRRIFrame(t, conn, "Version: 5.0\nAction: LOGOUT\n")
 	if got := strings.ToLower(readRRIFrame(t, conn)); !strings.Contains(got, "result: success") {
 		t.Fatalf("logout response lacks RESULT: success: %q", got)
+	}
+}
+
+func TestRunEPP_ImageTooOld(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+	img := unlabelledImage(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	start := time.Now()
+	c, err := eppmock.RunEPP(ctx, eppmock.WithImage(img), eppmock.WithMode(eppmock.ModeStateful), eppmock.WithStartupTimeout(60*time.Second))
+	if c != nil {
+		testcontainers.CleanupContainer(t, c)
+	}
+	if err == nil {
+		t.Fatal("RunEPP succeeded against an unlabelled image")
+	}
+	if !errors.Is(err, eppmock.ErrImageTooOld) {
+		t.Fatalf("error is not ErrImageTooOld: %v", err)
+	}
+	for _, want := range []string{"WithMode requires image >= 1.3.0", "reports none"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error %q lacks %q", err, want)
+		}
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Fatalf("gate took %s; expected fail-fast", d)
+	}
+}
+
+func TestRunEPP_OldImagePlainOptions(t *testing.T) {
+	img := unlabelledImage(t)
+	addr := startEPP(t, eppmock.WithImage(img), eppmock.WithSAN("epp-mock"))
+	conn := dialEPP(t, addr)
+	if got := readEPPFrame(t, conn); !strings.Contains(got, "<greeting") {
+		t.Fatalf("first frame is not a greeting: %q", got)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c, err := eppmock.RunRRI(ctx, eppmock.WithImage(img))
+	if c != nil {
+		testcontainers.CleanupContainer(t, c)
+	}
+	if err != nil {
+		t.Fatalf("RunRRI against unlabelled image: %v", err)
+	}
+}
+
+func TestRunEPP_LabelledImageAccepted(t *testing.T) {
+	addr := startEPP(t, eppmock.WithMode(eppmock.ModeStateful))
+	conn := dialEPP(t, addr)
+	if got := readEPPFrame(t, conn); !strings.Contains(got, "<greeting") {
+		t.Fatalf("first frame is not a greeting: %q", got)
+	}
+}
+
+func containerLogs(ctx context.Context, t *testing.T, c *eppmock.EPPContainer) string {
+	t.Helper()
+	r, err := c.Logs(ctx)
+	if err != nil {
+		t.Fatalf("Logs: %v", err)
+	}
+	defer func() { _ = r.Close() }()
+	b, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatalf("read logs: %v", err)
+	}
+	return string(b)
+}
+
+func runEPP(ctx context.Context, t *testing.T, opts ...eppmock.Option) *eppmock.EPPContainer {
+	t.Helper()
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+	opts = append([]eppmock.Option{eppmock.WithImage(testImage(t))}, opts...)
+	c, err := eppmock.RunEPP(ctx, opts...)
+	if c != nil {
+		testcontainers.CleanupContainer(t, c)
+	}
+	if err != nil {
+		t.Fatalf("RunEPP: %v", err)
+	}
+	return c
+}
+
+func TestRunEPP_OptionBanners(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := runEPP(ctx, t, eppmock.WithMode(eppmock.ModeStateful), eppmock.WithProfile(eppmock.ProfileNicat),
+		eppmock.WithStateScope(eppmock.ScopeRegistrar), eppmock.WithClockStart(time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)))
+	logs := containerLogs(ctx, t, c)
+	for _, want := range []string{"profile=nicat (", "state-scope=registrar", "clock-start=2026-01-15T10:00:00Z", "mode=stateful", "mock-epp-server listening on"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("logs lack %q:\n%s", want, logs)
+		}
+	}
+}
+
+func TestRunEPP_Stateless(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := runEPP(ctx, t, eppmock.WithMode(eppmock.ModeStateless))
+	if logs := containerLogs(ctx, t, c); !strings.Contains(logs, "mode=stateless") {
+		t.Fatalf("logs lack mode=stateless:\n%s", logs)
+	}
+}
+
+func TestRunEPP_AdminReset(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := runEPP(ctx, t, eppmock.WithAdmin())
+	addr, err := c.AdminAddr(ctx)
+	if err != nil {
+		t.Fatalf("AdminAddr: %v", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/healthz", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("healthz: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz status %d", resp.StatusCode)
+	}
+	if err := c.Reset(ctx); err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+}
+
+func TestRunEPP_AdminFixedToken(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	c := runEPP(ctx, t, eppmock.WithAdmin(), eppmock.WithAdminToken("tc-fixed-token"))
+	addr, err := c.AdminAddr(ctx)
+	if err != nil {
+		t.Fatalf("AdminAddr: %v", err)
+	}
+	get := func(auth string) int {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/state", http.NoBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if auth != "" {
+			req.Header.Set("Authorization", auth)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("state: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := get("Bearer tc-fixed-token"); got != http.StatusOK {
+		t.Fatalf("authorized /state = %d", got)
+	}
+	if got := get(""); got != http.StatusUnauthorized {
+		t.Fatalf("unauthorized /state = %d", got)
 	}
 }

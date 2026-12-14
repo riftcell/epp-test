@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/riftcell/epp-test/internal/eppsim/command"
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
 )
 
@@ -46,8 +47,8 @@ func TestEPPEnvelopeMarshalPrefixes(t *testing.T) {
 
 	env := eppxml.EPPEnvelope{
 		Command: &eppxml.EPPCommand{
-			DomainCreate: cmd,
-			ClTRID:       "test-0001",
+			Create: &eppxml.Create{Domain: cmd},
+			ClTRID: "test-0001",
 		},
 	}
 
@@ -124,4 +125,71 @@ func TestDomainCheckResponseUnmarshal(t *testing.T) {
 	assert.Equal(t, "taken.com", resp.Results[1].Name.Value)
 	assert.False(t, resp.Results[1].Name.Avail,
 		"taken.com should not be available (avail=0)")
+}
+
+// TestCommandWrappersRFC5730 verifies that every object command is emitted
+// inside its RFC 5730 section 2.9 wrapper and that the simulator's command
+// parser classifies the resulting frame correctly.
+func TestCommandWrappersRFC5730(t *testing.T) {
+	cmds := func(c eppxml.EPPCommand) eppxml.EPPEnvelope {
+		c.ClTRID = "T1"
+		return eppxml.EPPEnvelope{Command: &c}
+	}
+	rows := []struct {
+		obj, op string
+		env     eppxml.EPPEnvelope
+		targets int
+	}{
+		{"domain", "check", cmds(eppxml.EPPCommand{Check: &eppxml.Check{Domain: &eppxml.DomainCheckCommand{Names: []string{"a.example", "b.example"}}}}), 2},
+		{"contact", "check", cmds(eppxml.EPPCommand{Check: &eppxml.Check{Contact: &eppxml.ContactCheckCommand{IDs: []string{"c1", "c2", "c3"}}}}), 3},
+		{"host", "check", cmds(eppxml.EPPCommand{Check: &eppxml.Check{Host: &eppxml.HostCheckCommand{Names: []string{"ns1.a.example"}}}}), 1},
+		{"domain", "create", cmds(eppxml.EPPCommand{Create: &eppxml.Create{Domain: &eppxml.DomainCreateCommand{Name: "a.example"}}}), 0},
+		{"contact", "create", cmds(eppxml.EPPCommand{Create: &eppxml.Create{Contact: &eppxml.ContactCreateCommand{ID: "c1"}}}), 0},
+		{"host", "create", cmds(eppxml.EPPCommand{Create: &eppxml.Create{Host: &eppxml.HostCreateCommand{Name: "ns1.a.example"}}}), 0},
+		{"domain", "info", cmds(eppxml.EPPCommand{Info: &eppxml.Info{Domain: &eppxml.DomainInfoCommand{Name: eppxml.DomainInfoName{Value: "a.example"}}}}), 0},
+		{"contact", "info", cmds(eppxml.EPPCommand{Info: &eppxml.Info{Contact: &eppxml.ContactInfoCommand{ID: "c1"}}}), 0},
+		{"host", "info", cmds(eppxml.EPPCommand{Info: &eppxml.Info{Host: &eppxml.HostInfoCommand{Name: "ns1.a.example"}}}), 0},
+		{"domain", "update", cmds(eppxml.EPPCommand{Update: &eppxml.Update{Domain: &eppxml.DomainUpdateCommand{Name: "a.example"}}}), 0},
+		{"contact", "update", cmds(eppxml.EPPCommand{Update: &eppxml.Update{Contact: &eppxml.ContactUpdateCommand{ID: "c1"}}}), 0},
+		{"host", "update", cmds(eppxml.EPPCommand{Update: &eppxml.Update{Host: &eppxml.HostUpdateCommand{Name: "ns1.a.example"}}}), 0},
+		{"domain", "delete", cmds(eppxml.EPPCommand{Delete: &eppxml.Delete{Domain: &eppxml.DomainDeleteCommand{Name: "a.example"}}}), 0},
+		{"contact", "delete", cmds(eppxml.EPPCommand{Delete: &eppxml.Delete{Contact: &eppxml.ContactDeleteCommand{ID: "c1"}}}), 0},
+		{"host", "delete", cmds(eppxml.EPPCommand{Delete: &eppxml.Delete{Host: &eppxml.HostDeleteCommand{Name: "ns1.a.example"}}}), 0},
+		{"domain", "renew", cmds(eppxml.EPPCommand{Renew: &eppxml.Renew{Domain: &eppxml.DomainRenewCommand{Name: "a.example", CurExpDate: "2027-01-01"}}}), 0},
+	}
+	for _, r := range rows {
+		t.Run(r.obj+":"+r.op, func(t *testing.T) {
+			out, err := xml.Marshal(r.env)
+			require.NoError(t, err)
+			s := string(out)
+			assert.Contains(t, s, "<epp:"+r.op+">")
+			assert.Contains(t, s, "</"+r.obj+":"+r.op+"></epp:"+r.op+"><epp:clTRID>T1</epp:clTRID>")
+			res := command.Parse(out)
+			assert.Equal(t, r.obj+":"+r.op, res.Name, s)
+			assert.False(t, res.Legacy)
+			assert.False(t, res.Malformed)
+			if r.op == "check" {
+				assert.Equal(t, r.targets, res.Targets)
+			}
+		})
+	}
+
+	t.Run("renew curExpDate", func(t *testing.T) {
+		with, err := xml.Marshal(cmds(eppxml.EPPCommand{Renew: &eppxml.Renew{Domain: &eppxml.DomainRenewCommand{Name: "a.example", CurExpDate: "2027-01-01"}}}))
+		require.NoError(t, err)
+		assert.Contains(t, string(with), "<domain:curExpDate>2027-01-01</domain:curExpDate>")
+		without, err := xml.Marshal(cmds(eppxml.EPPCommand{Renew: &eppxml.Renew{Domain: &eppxml.DomainRenewCommand{Name: "a.example"}}}))
+		require.NoError(t, err)
+		assert.NotContains(t, string(without), "curExpDate")
+	})
+
+	t.Run("extension sibling", func(t *testing.T) {
+		env := cmds(eppxml.EPPCommand{
+			Create:    &eppxml.Create{Domain: &eppxml.DomainCreateCommand{Name: "a.example"}},
+			Extension: &eppxml.RawExtension{Inner: []byte("<x/>")},
+		})
+		out, err := xml.Marshal(env)
+		require.NoError(t, err)
+		assert.Contains(t, string(out), "</epp:create><epp:extension>")
+	})
 }

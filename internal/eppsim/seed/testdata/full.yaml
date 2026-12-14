@@ -1,0 +1,106 @@
+# Seed exercising every key.
+clock:
+  start: "2026-01-01T00:00:00Z"
+  now: "2026-01-01T00:00:00Z"
+  mode: frozen
+contacts:
+  - id: con1
+    clID: reg-a
+    crID: reg-a
+    upID: reg-a
+    crDate: "-30d"
+    upDate: "-10d"
+    authInfo: s3cretAuth
+    statuses: [clientUpdateProhibited]
+    postalInfo:
+      - type: int
+        name: Max Mustermann
+        org: Example GmbH
+        addr:
+          street: ["Musterstrasse 1", "Haus 2"]
+          city: Berlin
+          sp: BE
+          pc: "10115"
+          cc: DE
+    voice: "+49.301234567"
+    voiceExt: "12"
+    fax: "+49.301234568"
+    faxExt: "34"
+    email: max@example.com
+    disclose:
+      flag: false
+      elements:
+        - name: voice
+        - name: addr
+          type: int
+  - id: con2
+    clID: reg-b
+    postalInfo:
+      - type: loc
+        name: Erika Mustermann
+        addr:
+          city: Wien
+          cc: AT
+    email: erika@example.com
+hosts:
+  - name: ns1.a.example
+    clID: reg-a
+    crDate: "-30d"
+    addrs: ["192.0.2.1", "2001:db8::1"]
+  - name: ns2.a.example
+    clID: reg-a
+    addrs: ["192.0.2.2"]
+  - name: ns1.ext.test
+    clID: reg-a
+    statuses: [clientUpdateProhibited]
+domains:
+  - name: a.example
+    clID: reg-a
+    crDate: "2025-06-01"
+    exDate: "+1y"
+    authInfo: "********"
+    registrant: con1
+    contacts:
+      - type: admin
+        id: con1
+      - type: tech
+        id: con1
+    ns: [ns1.a.example, ns2.a.example]
+  - name: b.example
+    clID: reg-a
+    registrant: con1
+    statuses: [pendingDelete]
+    deleteAt: "+5d"
+  - name: c.example
+    clID: reg-a
+    crDate: "2025-01-15T10:00:00Z"
+    exDate: "2027-01-15T10:00:00Z"
+    trDate: "2025-12-01"
+    registrant: con1
+    statuses: [serverHold]
+    ns: [ns1.ext.test]
+  - name: d.example
+    clID: reg-a
+    registrant: con1
+    ns: [ns1.a.example, ns2.a.example]
+transfers:
+  - domain: d.example
+    to: reg-b
+    period: 2y
+messages:
+  - clID: reg-a
+    qDate: "-1d"
+    msg: First message
+  - clID: reg-a
+    msg: Second message
+  - clID: reg-b
+    qDate: "2025-12-31T00:00:00Z"
+    msg: Transfer requested.
+    transfer:
+      name: d.example
+      trStatus: pending
+      reID: reg-b
+      reDate: "2025-12-31T00:00:00Z"
+      acID: reg-a
+      acDate: "2026-01-05T00:00:00Z"
+      exDate: "2028-01-01T00:00:00Z"

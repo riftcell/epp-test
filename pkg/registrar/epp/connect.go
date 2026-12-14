@@ -110,6 +110,9 @@ func (a *GenericEPPAdapter) readGreeting() error {
 	if err != nil {
 		return fmt.Errorf("read frame: %w", err)
 	}
+	if a.wire != nil {
+		a.wire.ObserveGreeting(raw)
+	}
 
 	// The greeting is delivered as a full EPP envelope: <epp:epp><epp:greeting>...</epp:greeting></epp:epp>.
 	// Unmarshal into EPPEnvelope and extract the Greeting field.
@@ -187,6 +190,7 @@ func (a *GenericEPPAdapter) sendLogin(_ context.Context) error {
 		},
 	}
 
+	// Never tapped: login/logout/hello are not recorded (Phase 16 D-02).
 	payload, err := nbioxml.Marshal(env)
 	if err != nil {
 		return fmt.Errorf("marshal login: %w", err)

@@ -1,0 +1,185 @@
+package seed
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"gopkg.in/yaml.v3"
+)
+
+// MaskedAuthInfo replaces authInfo in exports; on load it means "generate" (D-15).
+const MaskedAuthInfo = "********"
+
+// Seed is the seed-file schema. The same DTO serves GET /state, so /state output reloads as a seed.
+type Seed struct {
+	Clock     *ClockInfo `yaml:"clock,omitempty" json:"clock,omitempty"` // informational (emitted by /state), ignored on load
+	Contacts  []Contact  `yaml:"contacts,omitempty" json:"contacts,omitempty"`
+	Hosts     []Host     `yaml:"hosts,omitempty" json:"hosts,omitempty"`
+	Domains   []Domain   `yaml:"domains,omitempty" json:"domains,omitempty"`
+	Transfers []Transfer `yaml:"transfers,omitempty" json:"transfers,omitempty"`
+	Messages  []Message  `yaml:"messages,omitempty" json:"messages,omitempty"`
+}
+
+// ClockInfo is the informational clock block.
+type ClockInfo struct {
+	Start string `yaml:"start,omitempty" json:"start,omitempty"`
+	Now   string `yaml:"now,omitempty" json:"now,omitempty"`
+	Mode  string `yaml:"mode,omitempty" json:"mode,omitempty"`
+}
+
+// Contact is a seeded contact.
+type Contact struct {
+	ID         string       `yaml:"id" json:"id"`
+	ClID       string       `yaml:"clID,omitempty" json:"clID,omitempty"`
+	CrID       string       `yaml:"crID,omitempty" json:"crID,omitempty"`
+	UpID       string       `yaml:"upID,omitempty" json:"upID,omitempty"`
+	CrDate     DateSpec     `yaml:"crDate,omitempty" json:"crDate,omitempty"`
+	UpDate     DateSpec     `yaml:"upDate,omitempty" json:"upDate,omitempty"`
+	AuthInfo   string       `yaml:"authInfo,omitempty" json:"authInfo,omitempty"`
+	Statuses   []string     `yaml:"statuses,omitempty" json:"statuses,omitempty"`
+	PostalInfo []PostalInfo `yaml:"postalInfo,omitempty" json:"postalInfo,omitempty"`
+	Voice      string       `yaml:"voice,omitempty" json:"voice,omitempty"`
+	VoiceExt   string       `yaml:"voiceExt,omitempty" json:"voiceExt,omitempty"`
+	Fax        string       `yaml:"fax,omitempty" json:"fax,omitempty"`
+	FaxExt     string       `yaml:"faxExt,omitempty" json:"faxExt,omitempty"`
+	Email      string       `yaml:"email,omitempty" json:"email,omitempty"`
+	Disclose   *Disclose    `yaml:"disclose,omitempty" json:"disclose,omitempty"`
+}
+
+// PostalInfo is one contact postal block.
+type PostalInfo struct {
+	Type string `yaml:"type,omitempty" json:"type,omitempty"`
+	Name string `yaml:"name,omitempty" json:"name,omitempty"`
+	Org  string `yaml:"org,omitempty" json:"org,omitempty"`
+	Addr Addr   `yaml:"addr,omitempty" json:"addr,omitempty"`
+}
+
+// Addr is a postal address.
+type Addr struct {
+	Street []string `yaml:"street,omitempty" json:"street,omitempty"`
+	City   string   `yaml:"city,omitempty" json:"city,omitempty"`
+	SP     string   `yaml:"sp,omitempty" json:"sp,omitempty"`
+	PC     string   `yaml:"pc,omitempty" json:"pc,omitempty"`
+	CC     string   `yaml:"cc,omitempty" json:"cc,omitempty"`
+}
+
+// Disclose is a contact disclosure policy.
+type Disclose struct {
+	Flag     bool              `yaml:"flag" json:"flag"`
+	Elements []DiscloseElement `yaml:"elements,omitempty" json:"elements,omitempty"`
+}
+
+// DiscloseElement is one disclose child; Name maps to the store's Local.
+type DiscloseElement struct {
+	Name string `yaml:"name" json:"name"`
+	Type string `yaml:"type,omitempty" json:"type,omitempty"`
+}
+
+// Host is a seeded host.
+type Host struct {
+	Name     string   `yaml:"name" json:"name"`
+	ClID     string   `yaml:"clID,omitempty" json:"clID,omitempty"`
+	CrID     string   `yaml:"crID,omitempty" json:"crID,omitempty"`
+	UpID     string   `yaml:"upID,omitempty" json:"upID,omitempty"`
+	CrDate   DateSpec `yaml:"crDate,omitempty" json:"crDate,omitempty"`
+	UpDate   DateSpec `yaml:"upDate,omitempty" json:"upDate,omitempty"`
+	Statuses []string `yaml:"statuses,omitempty" json:"statuses,omitempty"`
+	Addrs    []string `yaml:"addrs,omitempty" json:"addrs,omitempty"`
+}
+
+// Domain is a seeded domain.
+type Domain struct {
+	Name       string          `yaml:"name" json:"name"`
+	ClID       string          `yaml:"clID,omitempty" json:"clID,omitempty"`
+	CrID       string          `yaml:"crID,omitempty" json:"crID,omitempty"`
+	UpID       string          `yaml:"upID,omitempty" json:"upID,omitempty"`
+	CrDate     DateSpec        `yaml:"crDate,omitempty" json:"crDate,omitempty"`
+	UpDate     DateSpec        `yaml:"upDate,omitempty" json:"upDate,omitempty"`
+	ExDate     DateSpec        `yaml:"exDate,omitempty" json:"exDate,omitempty"`
+	TrDate     DateSpec        `yaml:"trDate,omitempty" json:"trDate,omitempty"`
+	DeleteAt   DateSpec        `yaml:"deleteAt,omitempty" json:"deleteAt,omitempty"`
+	AuthInfo   string          `yaml:"authInfo,omitempty" json:"authInfo,omitempty"`
+	Statuses   []string        `yaml:"statuses,omitempty" json:"statuses,omitempty"`
+	Registrant string          `yaml:"registrant,omitempty" json:"registrant,omitempty"`
+	Contacts   []DomainContact `yaml:"contacts,omitempty" json:"contacts,omitempty"`
+	NS         []string        `yaml:"ns,omitempty" json:"ns,omitempty"`
+	DSData     []DSData        `yaml:"dsData,omitempty" json:"dsData,omitempty"`         // secDNS-1.1 dsData (RFC 5910 element names)
+	MaxSigLife int             `yaml:"maxSigLife,omitempty" json:"maxSigLife,omitempty"` // seconds; requires dsData
+	RGP        *RGP            `yaml:"rgp,omitempty" json:"rgp,omitempty"`               // RGP sub-state; requires pendingDelete and --rgp
+}
+
+// DSData is one secDNS-1.1 dsData record.
+type DSData struct {
+	KeyTag     int    `yaml:"keyTag" json:"keyTag"`
+	Alg        int    `yaml:"alg" json:"alg"`
+	DigestType int    `yaml:"digestType" json:"digestType"`
+	Digest     string `yaml:"digest" json:"digest"`
+}
+
+// RGP is a domain's RGP sub-state (RFC 3915). The delete time is the domain's deleteAt.
+type RGP struct {
+	Status             string   `yaml:"status" json:"status"`                                             // redemptionPeriod | pendingRestore | pendingDelete
+	ResTime            DateSpec `yaml:"resTime,omitempty" json:"resTime,omitempty"`                       // pendingRestore only; default clock now
+	PendingDeleteStart DateSpec `yaml:"pendingDeleteStart,omitempty" json:"pendingDeleteStart,omitempty"` // pendingDelete only; default clock now
+}
+
+// DomainContact links a domain to a contact.
+type DomainContact struct {
+	Type string `yaml:"type" json:"type"`
+	ID   string `yaml:"id" json:"id"`
+}
+
+// Transfer is a pending transfer; Period is "1y".."10y" or "12m".."120m" (default 1y).
+type Transfer struct {
+	Domain string   `yaml:"domain" json:"domain"`
+	To     string   `yaml:"to,omitempty" json:"to,omitempty"` // gaining clID
+	ReDate DateSpec `yaml:"reDate,omitempty" json:"reDate,omitempty"`
+	Period string   `yaml:"period,omitempty" json:"period,omitempty"`
+}
+
+// Message is a poll message. ID is informational and ignored on load.
+type Message struct {
+	ID       string        `yaml:"id,omitempty" json:"id,omitempty"`
+	ClID     string        `yaml:"clID,omitempty" json:"clID,omitempty"`
+	QDate    DateSpec      `yaml:"qDate,omitempty" json:"qDate,omitempty"`
+	Msg      string        `yaml:"msg,omitempty" json:"msg,omitempty"`
+	ResData  string        `yaml:"resData,omitempty" json:"resData,omitempty"` // raw XML, trusted
+	Transfer *TransferData `yaml:"transfer,omitempty" json:"transfer,omitempty"`
+}
+
+// TransferData is the trnData payload of a transfer poll message.
+type TransferData struct {
+	Name     string   `yaml:"name,omitempty" json:"name,omitempty"`
+	TrStatus string   `yaml:"trStatus,omitempty" json:"trStatus,omitempty"`
+	ReID     string   `yaml:"reID,omitempty" json:"reID,omitempty"`
+	ReDate   DateSpec `yaml:"reDate,omitempty" json:"reDate,omitempty"`
+	AcID     string   `yaml:"acID,omitempty" json:"acID,omitempty"`
+	AcDate   DateSpec `yaml:"acDate,omitempty" json:"acDate,omitempty"`
+	ExDate   DateSpec `yaml:"exDate,omitempty" json:"exDate,omitempty"`
+}
+
+// Parse decodes a YAML (or JSON) seed strictly: unknown keys are errors carrying the line number.
+func Parse(name string, data []byte) (*Seed, error) {
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	var s Seed
+	if err := dec.Decode(&s); err != nil {
+		if errors.Is(err, io.EOF) {
+			return nil, fmt.Errorf("%s: empty seed", name)
+		}
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return &s, nil
+}
+
+// LoadFile reads and parses a seed file.
+func LoadFile(path string) (*Seed, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // operator-supplied seed path
+	if err != nil {
+		return nil, fmt.Errorf("read seed: %w", err)
+	}
+	return Parse(path, data)
+}

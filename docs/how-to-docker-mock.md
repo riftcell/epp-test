@@ -2,7 +2,7 @@
 
 You don't need Go to use the mock servers. The `riftcell/epp-mock` image contains the standalone mock EPP and DENIC RRI servers as static binaries, so a client written in PHP, Python, Java or any other language can test against it.
 
-The mock checks that your client frames messages correctly, completes the TLS handshake and handles the session flow (greeting, login, commands, logout). It also handles [fault injection](how-to-fault-injection.md). It is **not** a full registry simulation: see [What the mock returns](#what-the-mock-returns).
+The mock checks that your client frames messages correctly, completes the TLS handshake and handles the session flow (greeting, login, commands, logout). It also handles [fault injection](how-to-fault-injection.md). By default it behaves as a stateful in-memory registry (sessions, domains, contacts, hosts, poll queue); a legacy stateless mode always succeeds. See [What the mock returns](#what-the-mock-returns).
 
 ## Start the Servers
 
@@ -14,9 +14,9 @@ docker run --rm -p 7700:7700 riftcell/epp-mock:latest
 docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:latest
 ```
 
-Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
+Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials unless you start it with `--auth strict`. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
 
-Use the tag `v1.2.1` instead of `latest` to pin a version. To build the image from source, run `make docker-mock-servers`.
+Use a tag such as `v1.3.0` instead of `latest` to pin a version. Since v1.3.0 `latest` is stateful; add `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) for the v1.2.x always-succeeds behaviour. To build the image from source, run `make docker-mock-servers`.
 
 ### Passing Flags
 
@@ -27,7 +27,60 @@ Append flags directly after the image name:
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest --login-mode=always
 ```
 
-The listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (image defaults `0.0.0.0:7700` / `0.0.0.0:7701`), so flags never change it. An explicit `-addr` still overrides the variable. Inbound frames are size-limited: `-max-frame` (or `EPP_MOCK_MAX_FRAME` / `RRI_MOCK_MAX_FRAME`) sets the maximum payload in bytes, defaulting to 1048576 for EPP and 65536 for RRI. A frame whose header announces a larger payload, or an invalid length (EPP header below 4, RRI header 0), is logged and the connection is closed; other connections are unaffected. RFC 5734 permits closing the connection on protocol errors. An invalid environment value makes the server exit at startup. See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
+The listen address comes from `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR` (image defaults `0.0.0.0:7700` / `0.0.0.0:7701`), so flags never change it. An explicit `-addr` still overrides the variable. Inbound frames are size-limited: `-max-frame` (or `EPP_MOCK_MAX_FRAME` / `RRI_MOCK_MAX_FRAME`) sets the maximum payload in bytes, defaulting to 1048576 for EPP and 65536 for RRI. A frame whose header announces a larger payload, or an invalid length (EPP header below 4, RRI header 0), is logged and the connection is closed; other connections are unaffected. RFC 5734 permits closing the connection on protocol errors. An invalid environment value makes the server exit at startup. 
+
+**Limits and input guards.** Commands are recognised by namespace URI, so clients using `d:` or the default namespace work like `domain:`. A frame containing a DOCTYPE, a processing instruction (other than the leading XML declaration) or nesting deeper than 64 gets result 2001 "Command syntax error" and the connection stays open. A check with more than `-max-check-names` targets (default 100) gets 2306 "Parameter value policy error", also keeping the connection open. Connections beyond `-max-sessions` (default 256) are logged and closed before the greeting. A connection is closed when no complete frame arrives within `-idle-timeout` (default 5m, `0` disables); active sessions are never cut off, which replaces the fixed 5-minute connection lifetime of v1.2.2. `-max-objects` (default 100000) caps domains + contacts + hosts per registry; creates beyond it get 2400. `-max-queue` (default 10000) caps messages per poll queue; new messages are dropped and logged when full. Malformed-XML responses are unchanged from v1.2.2. Each limit also has an `EPP_MOCK_*` variable (see the Docker Hub page); a flag overrides it. These limits are EPP-only.
+
+See [Fault Injection](how-to-fault-injection.md) for all flags; replace `go run ./cmd/mock-epp-server` with the `docker run` prefix above.
+
+### Modes: stateful (default) and stateless
+
+Since v1.3 the EPP server is stateful by default: it runs a session state machine, so commands before login get `2002` and error cases return RFC 5730 result codes. To get the v1.2.2 always-succeeds responses back, byte for byte, pass `--mode=stateless` or set `EPP_MOCK_MODE=stateless`. The second startup log line shows the active mode.
+
+```sh
+# Legacy v1.2.2 behaviour
+docker run --rm -p 7700:7700 riftcell/epp-mock:latest --mode=stateless
+
+# Accept only configured logins (placeholder credentials)
+docker run --rm -p 7700:7700 -e EPP_MOCK_AUTH_USERS=registrar-a:change-me \
+  riftcell/epp-mock:latest --auth strict
+```
+
+With `--auth strict` only configured clID/password pairs can log in; others get `2200`. See [config reference](config-reference.md#session-and-auth) for the users file.
+
+**Strict services.** Without `--strict-services` (or `EPP_MOCK_STRICT_SERVICES=true`) the objURIs and extURIs declared at login are only logged. With it, an objURI not offered in the greeting, or any extURI (the greeting offers no extensions), gets `2307` at login. After login, a command in an undeclared object namespace gets `2307` and one using an undeclared extension gets `2103`.
+
+### Registry state, clock and reproducible runs
+
+Seven settings control the stateful registry. `--state-scope` (`EPP_MOCK_STATE_SCOPE`) is `global` (all connections share one registry, the default), `registrar` (one isolated registry per login ID) or `connection` (a fresh registry per connection). `--clock-start` (`EPP_MOCK_CLOCK_START`) is an RFC 3339 instant for the virtual clock; unset means real time at startup. `--rand-seed` (`EPP_MOCK_RAND_SEED`) seeds generated values such as authInfo; unset means a random seed that is logged so you can reproduce the run. `--delete-grace` (`EPP_MOCK_DELETE_GRACE`) is a duration such as `24h`: with `0` (the default) a domain delete is immediate, with a positive value the domain stays in `pendingDelete` and the delete answers 1001 until the virtual clock passes the grace period.
+ `--clock` (`EPP_MOCK_CLOCK`) is `frozen` (the default) or `running`, where the virtual clock follows real time from `--clock-start`. `--transfer-window` (`EPP_MOCK_TRANSFER_WINDOW`) is the time after which a pending domain transfer is auto-approved on the virtual clock (default `15s`, `0` disables). `--poll-piggyback` (`EPP_MOCK_POLL_PIGGYBACK`) adds `<msgQ count id/>` to every response after login while the poll queue is non-empty.
+
+```bash
+docker run --rm -p 7700:7700 riftcell/epp-mock:latest --state-scope=registrar --clock-start=2026-01-15T10:00:00Z --rand-seed=42 --delete-grace=24h
+```
+
+To let transfers auto-approve in real time and see queue counts on every response:
+
+```bash
+docker run --rm -p 7700:7700 riftcell/epp-mock:latest --clock=running --transfer-window=30s --poll-piggyback
+```
+
+Use `registrar` scope for parallel CI jobs that share one container, each with its own login ID. See [config-reference.md](config-reference.md#registry-state-fixtures-replay-record-and-admin).
+
+### Admin listener in Docker
+
+The admin API (reset, clock control, state dump) is off by default. Inside a container it must listen on `0.0.0.0`, and a non-loopback bind fails startup unless a token is set:
+
+```bash
+docker run --rm -p 7700:7700 -p 8700:8700 \
+  -e EPP_MOCK_ADMIN_ADDR=0.0.0.0:8700 -e EPP_MOCK_ADMIN_TOKEN=$TOKEN \
+  -v ./seed.yaml:/seed.yaml:ro -e EPP_MOCK_SEED=/seed.yaml \
+  riftcell/epp-mock:latest
+
+curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8700/reset
+```
+
+`GET /healthz` needs no token and works as a container healthcheck, for example `curl -fs http://127.0.0.1:8700/healthz`. Publish port 8700 only to trusted networks. See [how-to-seed-and-reset.md](how-to-seed-and-reset.md) for the seed schema and the full API.
 
 ### Docker Compose
 
@@ -127,9 +180,9 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the first is `testcontainers/eppmock/v0.1.0`.
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.2.0`, which defaults to `riftcell/epp-mock:v1.3.0`.
 
-Options: `WithImage`, `WithArgs` (fault-injection flags), `WithSAN` (EPP only) and `WithStartupTimeout`. Tests that use it should be gated by a build tag of your choice and skip when Docker is unavailable (`testcontainers.SkipIfProviderIsNotHealthy(t)`).
+Options available with any image (v0.1.0): `WithImage`, `WithArgs` (fault-injection flags), `WithSAN` (EPP only) and `WithStartupTimeout`. Options that need image v1.3.0 or newer: `WithMode`, `WithProfile`, `WithSeed`, `WithFixtures`, `WithReplay`, `WithReplayStrict`, `WithClockStart`, `WithStateScope`, `WithAdmin` and `WithAdminToken`; `Reset` and `AdminAddr` work after `WithAdmin`. An older image fails with `ErrImageTooOld`. See [How-To: Testcontainers](how-to-testcontainers.md) for every option. Tests that use it should be gated by a build tag of your choice and skip when Docker is unavailable (`testcontainers.SkipIfProviderIsNotHealthy(t)`).
 
 ## Wire Protocol Essentials
 
@@ -160,7 +213,7 @@ The certificate is valid for `localhost` and `127.0.0.1`, plus any names given w
 
 ## PHP Examples
 
-Both scripts are available as standalone files in [`docs/examples/php/`](examples/php/): [`epp.php`](examples/php/epp.php) and [`rri.php`](examples/php/rri.php). They are tested against the image with PHP 8.3 (`php:8.3-cli`) and need no extensions beyond the defaults. The listings below are copies of those files.
+Both scripts are available as standalone files in [`docs/examples/php/`](examples/php): [`epp.php`](examples/php/epp.php) and [`rri.php`](examples/php/rri.php). They are tested against the image with PHP 8.3 (`php:8.3-cli`) and need no extensions beyond the defaults. The listings below are copies of those files.
 
 Run them while the containers from [Start the Servers](#start-the-servers) are up:
 
@@ -332,19 +385,32 @@ logout: success
 
 ## What the Mock Returns
 
-The standalone mock is stateless and always succeeds unless a fault flag is set. Write your tests with these responses in mind:
+The default mode is stateful: an in-memory registry with sessions, domains, contacts, hosts, a poll queue, transfers, DNSSEC and RGP. `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) restores the v1.2.2 always-succeeds responses. Stateful error responses carry an `<extValue>` with a reason; see [result codes](result-codes.md) for the full table.
 
-| Command | EPP response | RRI response |
+| Command | Stateful (default) | Stateless (`--mode=stateless`) |
 |---|---|---|
-| Login | `1000` for any credentials | `RESULT: success` for any credentials |
-| `<hello>` | `<greeting>` | not applicable |
-| `domain:check` | `1000`; every name `avail="1"` | not applicable |
-| Other `domain:*`, `contact:*`, `host:*` (create, info, update, renew, transfer, delete) | `1000` with **no `<resData>`** | `RESULT: success` with no other fields |
-| `<poll>` | `2000 Unknown command` (not supported) | not applicable |
-| Anything else | `2000 Unknown command` | `RESULT: success` |
-| Logout | `1500`, then the server closes | `RESULT: success`, then the server closes |
+| Greeting on connect | `<greeting>` | `<greeting>` |
+| Login | `1000` for any credentials; with `--auth strict` only configured pairs, otherwise `2200` and the connection stays open. Unsupported version / lang: `2100` / `2102` | `1000` for any credentials |
+| Logout | `1500`, then the server closes | `1500`, then the server closes |
+| Any command before login | `2002` (a second login also gets `2002`) | Accepted without login |
+| `<hello>` | `<greeting>` | `<greeting>` |
+| `domain:check` | `1000`; `avail="0"` with reason `In use` for registered names, `avail="1"` otherwise; more than `--max-check-names` names gets `2306` | `1000`; every name `avail="1"` |
+| `domain:info`, `contact:info`, `host:info` | `1000` with full `infData`; `2303` unknown object, `2202` wrong authInfo | `1000` with no `<resData>` |
+| `create` (domain, contact, host) | `1000` with `creData`; `2302` if the object exists; `2003`/`2005`/`2306` for validation and policy errors | `1000` with no `<resData>` |
+| `update` | `1000`; `2303` unknown, `2201` non-sponsor, `2304` blocked by a status | `1000` with no `<resData>` |
+| `delete` | `1000`; `1001` when a delete grace or RGP is configured; `2305` if the object is still referenced | `1000` with no `<resData>` |
+| `domain:renew` | `1000` with `renData`; `2306` for a bad period or `curExpDate` | `1000` with no `<resData>` |
+| `domain:transfer` | `1001` on request, then `1000` for approve, reject, cancel and query; `2106`, `2202`, `2300`, `2301` for the error cases | `1000` with no `<resData>` |
+| `<poll op="req">` | `1300` with an empty queue, `1301` with a message waiting | `2000 Unknown command` |
+| `<poll op="ack">` | `1000` for the head message; `2303` for an unknown or non-head `msgID` | `2000 Unknown command` |
+| Known op in an unknown object namespace | `2307` | `1000` |
+| Unknown command | `2000` | `2000` |
+| Malformed XML | `2001`; the connection stays open | `2000` for text that is not XML; a truncated but recognisable command is still answered `1000` |
+
+The stateless RRI server has no modes and always answers `RESULT: success` for every action after `LOGIN`; logout answers `RESULT: success` and closes.
 
 Other behaviour to know:
 - Every EPP response echoes your `<clTRID>` and adds a `<svTRID>` of the form `mock-N`. RRI responses include an incrementing `STID`.
-- Commands are accepted before login: the mock doesn't enforce session state.
-- Because info commands return no `<resData>`, the mock can't test how your client parses `domain:infData` and similar data, and it can't test polling. Test those against a registrar's OT&E environment (see [Integration Testing](how-to-integration-testing.md#tier-3-real-ote-integration)).
+- Stateful mode also supports secDNS and RGP ([how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md)), seeds, fixtures, replay and the admin API ([how-to-seed-and-reset.md](how-to-seed-and-reset.md), [how-to-fixtures.md](how-to-fixtures.md), [how-to-record-replay.md](how-to-record-replay.md)), and registry profiles ([profiles](profiles/README.md)).
+- Names are matched case-insensitively and IDN U-labels are stored as A-labels.
+- The mock is a protocol simulator, not a registry: policies of a real registrar are not modelled. Test those against the registrar's OT&E environment (see [Integration Testing](how-to-integration-testing.md#tier-3-real-ote-integration)).

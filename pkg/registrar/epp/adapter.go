@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"regexp"
 	"sync"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 
 	"github.com/riftcell/epp-test/pkg/config"
 	eppframe "github.com/riftcell/epp-test/pkg/epp/frame"
+	"github.com/riftcell/epp-test/pkg/epp/record"
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
 	"github.com/riftcell/epp-test/pkg/registrar"
 )
@@ -54,16 +56,27 @@ type GenericEPPAdapter struct {
 	// (Pitfall 8: per-adapter is safe).
 	clTRID int
 
+	// exDates maps ACE domain name -> YYYY-MM-DD of the last exDate observed in
+	// a create/info/renew response. Used to send the mandatory curExpDate on
+	// renew (RFC 5731 section 3.2.3). Guarded by mu (held inside withConn).
+	exDates map[string]string
+
 	// Build hooks: registrar-specific constructors set these to inject extension XML.
 	// The generic adapter nil-checks before calling — nil hooks are no-ops (D-01, REG-01).
 	OnBuildDomainCreate  BuildDomainCreateHook
 	OnBuildDomainUpdate  BuildDomainUpdateHook
 	OnBuildContactCreate BuildContactCreateHook
+	OnBuildContactUpdate BuildContactUpdateHook
 
 	// Parse hooks: registrar-specific constructors set these to extract extension data.
 	// Nil hooks are no-ops — the generic adapter does not call them unless set (D-01).
 	OnParseDomainInfo  ParseDomainInfoHook
 	OnParseContactInfo ParseContactInfoHook
+
+	// wire is the opt-in recording tap (WithWireLog); nil = tap off, zero cost.
+	wire *record.Writer
+	// optErr carries an option validation failure out of NewGenericEPPAdapter.
+	optErr error
 }
 
 // Option is a functional option for NewGenericEPPAdapter.
@@ -93,6 +106,9 @@ func NewGenericEPPAdapter(name string, cfg config.RegistrarConfig, opts ...Optio
 	}
 	for _, opt := range opts {
 		opt(a)
+	}
+	if a.optErr != nil {
+		return nil, a.optErr
 	}
 	return a, nil
 }
@@ -144,6 +160,7 @@ func (a *GenericEPPAdapter) Logout(_ context.Context) error {
 		},
 	}
 
+	// Never tapped: login/logout/hello are not recorded (Phase 16 D-02).
 	payload, err := nbioxml.Marshal(env)
 	if err != nil {
 		return fmt.Errorf("epp: logout: marshal: %w", err)
@@ -186,6 +203,7 @@ func (a *GenericEPPAdapter) Ping(ctx context.Context) error {
 	// because there is no EPPCommand wrapper — hello is not a command.
 	hello := []byte(`<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0" xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><hello/></epp>`)
 
+	// Never tapped: login/logout/hello are not recorded (Phase 16 D-02).
 	return a.withConn(ctx, func(conn net.Conn) error {
 		if err := eppframe.WriteFrame(conn, hello); err != nil {
 			return fmt.Errorf("write hello: %w", err)
@@ -209,7 +227,7 @@ func (a *GenericEPPAdapter) nextClTRID() string {
 // sendAndReceive marshals env, writes it as a framed command, reads the response,
 // and unmarshals the response envelope. Must be called under the connection mutex
 // (inside a withConn callback).
-func sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope) (*eppxml.EPPEnvelope, error) {
+func (a *GenericEPPAdapter) sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope) (*eppxml.EPPEnvelope, error) {
 	payload, err := nbioxml.Marshal(env)
 	if err != nil {
 		return nil, fmt.Errorf("marshal: %w", err)
@@ -223,6 +241,8 @@ func sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope) (*eppxml.EPPEnvelope,
 	if err != nil {
 		return nil, fmt.Errorf("read frame: %w", err)
 	}
+
+	a.tapWire(payload, resp)
 
 	var envResp eppxml.EPPEnvelope
 	if err := nbioxml.Unmarshal(resp, &envResp); err != nil {
@@ -267,12 +287,12 @@ func (a *GenericEPPAdapter) CheckDomain(ctx context.Context, names ...string) ([
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				DomainCheck: &eppxml.DomainCheckCommand{Names: normNames},
-				ClTRID:      clTRID,
+				Check:  &eppxml.Check{Domain: &eppxml.DomainCheckCommand{Names: normNames}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:check: %w", err)
 		}
@@ -321,14 +341,14 @@ func (a *GenericEPPAdapter) InfoDomain(ctx context.Context, name string) (regist
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				DomainInfo: &eppxml.DomainInfoCommand{
+				Info: &eppxml.Info{Domain: &eppxml.DomainInfoCommand{
 					Name: eppxml.DomainInfoName{Value: name},
-				},
+				}},
 				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:info: %w", err)
 		}
@@ -374,6 +394,8 @@ func (a *GenericEPPAdapter) InfoDomain(ctx context.Context, name string) (regist
 				result.ExpiresAt = t
 			}
 		}
+
+		a.rememberExDate(name, infData.ExDate)
 
 		// Call the parse hook if set (D-01 nil-safe).
 		if a.OnParseDomainInfo != nil {
@@ -424,8 +446,8 @@ func (a *GenericEPPAdapter) CreateDomain(ctx context.Context, req registrar.Doma
 		}
 
 		eppCmd := &eppxml.EPPCommand{
-			DomainCreate: cmd,
-			ClTRID:       clTRID,
+			Create: &eppxml.Create{Domain: cmd},
+			ClTRID: clTRID,
 		}
 		if len(extBytes) > 0 {
 			eppCmd.Extension = &eppxml.RawExtension{Inner: extBytes}
@@ -433,7 +455,7 @@ func (a *GenericEPPAdapter) CreateDomain(ctx context.Context, req registrar.Doma
 
 		env := eppxml.EPPEnvelope{Command: eppCmd}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:create: %w", err)
 		}
@@ -444,6 +466,13 @@ func (a *GenericEPPAdapter) CreateDomain(ctx context.Context, req registrar.Doma
 
 		if err := a.resultToError(envResp.Response.Result, "domain:create"); err != nil {
 			return err
+		}
+
+		if envResp.Response.ResData != nil {
+			var cre domainCreData
+			if nbioxml.Unmarshal(envResp.Response.ResData.Inner, &cre) == nil {
+				a.rememberExDate(req.Name, cre.ExDate)
+			}
 		}
 
 		result = registrar.DomainResult{Name: req.Name}
@@ -499,8 +528,8 @@ func (a *GenericEPPAdapter) UpdateDomain(ctx context.Context, req registrar.Doma
 		}
 
 		eppCmd := &eppxml.EPPCommand{
-			DomainUpdate: cmd,
-			ClTRID:       clTRID,
+			Update: &eppxml.Update{Domain: cmd},
+			ClTRID: clTRID,
 		}
 		if len(extBytes) > 0 {
 			eppCmd.Extension = &eppxml.RawExtension{Inner: extBytes}
@@ -508,7 +537,7 @@ func (a *GenericEPPAdapter) UpdateDomain(ctx context.Context, req registrar.Doma
 
 		env := eppxml.EPPEnvelope{Command: eppCmd}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:update: %w", err)
 		}
@@ -539,12 +568,12 @@ func (a *GenericEPPAdapter) DeleteDomain(ctx context.Context, name string) error
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				DomainDelete: &eppxml.DomainDeleteCommand{Name: name},
-				ClTRID:       clTRID,
+				Delete: &eppxml.Delete{Domain: &eppxml.DomainDeleteCommand{Name: name}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:delete: %w", err)
 		}
@@ -553,7 +582,11 @@ func (a *GenericEPPAdapter) DeleteDomain(ctx context.Context, name string) error
 			return fmt.Errorf("epp: domain:delete: response missing <epp:response>")
 		}
 
-		return a.resultToError(envResp.Response.Result, "domain:delete")
+		if err := a.resultToError(envResp.Response.Result, "domain:delete"); err != nil {
+			return err
+		}
+		delete(a.exDates, name)
+		return nil
 	})
 }
 
@@ -570,15 +603,16 @@ func (a *GenericEPPAdapter) RenewDomain(ctx context.Context, name string, years 
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				DomainRenew: &eppxml.DomainRenewCommand{
-					Name:   name,
-					Period: &eppxml.Period{Unit: "y", Value: years},
-				},
+				Renew: &eppxml.Renew{Domain: &eppxml.DomainRenewCommand{
+					Name:       name,
+					CurExpDate: a.lastExDate(name),
+					Period:     &eppxml.Period{Unit: "y", Value: years},
+				}},
 				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:renew: %w", err)
 		}
@@ -591,11 +625,60 @@ func (a *GenericEPPAdapter) RenewDomain(ctx context.Context, name string, years 
 			return err
 		}
 
+		if envResp.Response.ResData != nil {
+			var ren domainRenData
+			if nbioxml.Unmarshal(envResp.Response.ResData.Inner, &ren) == nil {
+				a.rememberExDate(name, ren.ExDate)
+			}
+		}
+
 		result = registrar.DomainResult{Name: name}
 		return nil
 	})
 
 	return result, err
+}
+
+// domainCreData is the optional <domain:creData> payload of a create response.
+type domainCreData struct {
+	XMLName nbioxml.Name `xml:"urn:ietf:params:xml:ns:domain-1.0 creData"`
+	Name    string       `xml:"name"`
+	ExDate  string       `xml:"exDate"`
+}
+
+// domainRenData is the optional <domain:renData> payload of a renew response.
+type domainRenData struct {
+	XMLName nbioxml.Name `xml:"urn:ietf:params:xml:ns:domain-1.0 renData"`
+	Name    string       `xml:"name"`
+	ExDate  string       `xml:"exDate"`
+}
+
+var isoDatePrefix = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}`)
+
+// rememberExDate records the UTC date of raw as the last observed exDate for
+// name. Empty or unparsable values are ignored. Caller must hold a.mu.
+func (a *GenericEPPAdapter) rememberExDate(name, raw string) {
+	if raw == "" {
+		return
+	}
+	var date string
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		date = t.UTC().Format("2006-01-02")
+	} else if isoDatePrefix.MatchString(raw) {
+		date = raw[:10]
+	} else {
+		return
+	}
+	if a.exDates == nil {
+		a.exDates = make(map[string]string)
+	}
+	a.exDates[name] = date
+}
+
+// lastExDate returns the last observed exDate (YYYY-MM-DD) for name, or "".
+// Caller must hold a.mu.
+func (a *GenericEPPAdapter) lastExDate(name string) string {
+	return a.exDates[name]
 }
 
 // TransferDomain sends a domain:transfer command with the specified op.
@@ -628,7 +711,7 @@ func (a *GenericEPPAdapter) TransferDomain(ctx context.Context, req registrar.Do
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: domain:transfer: %w", err)
 		}
@@ -663,12 +746,12 @@ func (a *GenericEPPAdapter) CheckContact(ctx context.Context, ids ...string) ([]
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				ContactCheck: &eppxml.ContactCheckCommand{IDs: ids},
-				ClTRID:       clTRID,
+				Check:  &eppxml.Check{Contact: &eppxml.ContactCheckCommand{IDs: ids}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: contact:check: %w", err)
 		}
@@ -709,12 +792,12 @@ func (a *GenericEPPAdapter) InfoContact(ctx context.Context, id string) (registr
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				ContactInfo: &eppxml.ContactInfoCommand{ID: id},
-				ClTRID:      clTRID,
+				Info:   &eppxml.Info{Contact: &eppxml.ContactInfoCommand{ID: id}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: contact:info: %w", err)
 		}
@@ -803,8 +886,8 @@ func (a *GenericEPPAdapter) CreateContact(ctx context.Context, req registrar.Con
 		}
 
 		eppCmd := &eppxml.EPPCommand{
-			ContactCreate: cmd,
-			ClTRID:        clTRID,
+			Create: &eppxml.Create{Contact: cmd},
+			ClTRID: clTRID,
 		}
 		if len(extBytes) > 0 {
 			eppCmd.Extension = &eppxml.RawExtension{Inner: extBytes}
@@ -812,7 +895,7 @@ func (a *GenericEPPAdapter) CreateContact(ctx context.Context, req registrar.Con
 
 		env := eppxml.EPPEnvelope{Command: eppCmd}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: contact:create: %w", err)
 		}
@@ -859,14 +942,25 @@ func (a *GenericEPPAdapter) UpdateContact(ctx context.Context, req registrar.Con
 			cmd.Chg = chg
 		}
 
-		env := eppxml.EPPEnvelope{
-			Command: &eppxml.EPPCommand{
-				ContactUpdate: cmd,
-				ClTRID:        clTRID,
-			},
+		var extFn func(*nbioxml.Encoder)
+		if a.OnBuildContactUpdate != nil {
+			extFn = func(e *nbioxml.Encoder) { a.OnBuildContactUpdate(req, e) }
+		}
+		extBytes, err := buildExtensionBytes(extFn)
+		if err != nil {
+			return fmt.Errorf("epp: contact:update: build extension: %w", err)
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		eppCmd := &eppxml.EPPCommand{
+			Update: &eppxml.Update{Contact: cmd},
+			ClTRID: clTRID,
+		}
+		if len(extBytes) > 0 {
+			eppCmd.Extension = &eppxml.RawExtension{Inner: extBytes}
+		}
+		env := eppxml.EPPEnvelope{Command: eppCmd}
+
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: contact:update: %w", err)
 		}
@@ -895,12 +989,12 @@ func (a *GenericEPPAdapter) DeleteContact(ctx context.Context, id string) error 
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				ContactDelete: &eppxml.ContactDeleteCommand{ID: id},
-				ClTRID:        clTRID,
+				Delete: &eppxml.Delete{Contact: &eppxml.ContactDeleteCommand{ID: id}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: contact:delete: %w", err)
 		}
@@ -931,12 +1025,12 @@ func (a *GenericEPPAdapter) CheckHost(ctx context.Context, names ...string) ([]r
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				HostCheck: &eppxml.HostCheckCommand{Names: normNames},
-				ClTRID:    clTRID,
+				Check:  &eppxml.Check{Host: &eppxml.HostCheckCommand{Names: normNames}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: host:check: %w", err)
 		}
@@ -972,12 +1066,12 @@ func (a *GenericEPPAdapter) InfoHost(ctx context.Context, name string) (registra
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				HostInfo: &eppxml.HostInfoCommand{Name: name},
-				ClTRID:   clTRID,
+				Info:   &eppxml.Info{Host: &eppxml.HostInfoCommand{Name: name}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: host:info: %w", err)
 		}
@@ -1043,12 +1137,12 @@ func (a *GenericEPPAdapter) CreateHost(ctx context.Context, req registrar.HostCr
 
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				HostCreate: cmd,
-				ClTRID:     clTRID,
+				Create: &eppxml.Create{Host: cmd},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: host:create: %w", err)
 		}
@@ -1116,12 +1210,12 @@ func (a *GenericEPPAdapter) UpdateHost(ctx context.Context, req registrar.HostUp
 
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				HostUpdate: cmd,
-				ClTRID:     clTRID,
+				Update: &eppxml.Update{Host: cmd},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: host:update: %w", err)
 		}
@@ -1152,12 +1246,12 @@ func (a *GenericEPPAdapter) DeleteHost(ctx context.Context, name string) error {
 		clTRID := a.nextClTRID()
 		env := eppxml.EPPEnvelope{
 			Command: &eppxml.EPPCommand{
-				HostDelete: &eppxml.HostDeleteCommand{Name: name},
-				ClTRID:     clTRID,
+				Delete: &eppxml.Delete{Host: &eppxml.HostDeleteCommand{Name: name}},
+				ClTRID: clTRID,
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: host:delete: %w", err)
 		}
@@ -1186,7 +1280,7 @@ func (a *GenericEPPAdapter) PollRead(ctx context.Context) (registrar.PollMessage
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: poll:req: %w", err)
 		}
@@ -1232,7 +1326,7 @@ func (a *GenericEPPAdapter) PollAck(ctx context.Context, msgID string) error {
 			},
 		}
 
-		envResp, err := sendAndReceive(conn, env)
+		envResp, err := a.sendAndReceive(conn, env)
 		if err != nil {
 			return fmt.Errorf("epp: poll:ack: %w", err)
 		}

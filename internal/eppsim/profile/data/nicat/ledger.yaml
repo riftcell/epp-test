@@ -1,0 +1,86 @@
+profile: nicat
+rules:
+  - id: nicat.greeting.exturi
+    confidence: inferred
+    description: "The greeting advertises the at-ext-verification-1.0 XSD targetNamespace as an extURI; whether nic.at advertises exactly this string is unverified."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "at-ext-verification-1.0.xsd targetNamespace (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.transfer.immediate
+    confidence: inferred
+    description: "A domain transfer request with the correct authInfo completes immediately (1000, trStatus serverApproved); the nic.at EPP guide was not located."
+    source:
+      url: https://www.nic.at/de/transfer
+      section: "authInfo-based transfer"
+      retrieved: 2026-12-11
+  - id: nicat.verification.namespace
+    confidence: documented
+    description: "Extension namespace is the XSD targetNamespace http://www.nic.at/xsd/at-ext-verification-1.0 (CONTEXT D-13's urn:ietf form superseded; the README's verificationReport variant is an upstream typo)."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "at-ext-verification-1.0.xsd targetNamespace (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.report.required
+    confidence: documented
+    description: "create and update contain exactly one required report (createUpdateType)."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD createUpdateType (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.report.single
+    confidence: documented
+    description: "At most one report per command; more is rejected with 2306."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD createUpdateType (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.report.serverattrs
+    confidence: documented
+    description: "receivedDate and clID on report are server-set; a client sending them gets a policy error (2306)."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "README v1.1 report attributes (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.result.values
+    confidence: documented
+    description: "report/result is success or failure."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD report/result (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.date.notfuture
+    confidence: documented
+    description: "verificationDate is an xs:dateTime and must not be in the future."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "README v1.1 verificationDate (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.token.lengths
+    confidence: documented
+    description: "method and agent are tokens of 1-64 characters, reference 1-512."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD report method, reference, agent (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.status.mapping
+    confidence: inferred
+    description: "The stored report sets the status: success -> verified, failure -> failed, no report -> none. pending/serverHold timers are not modelled."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD infData status (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.info.contact
+    confidence: documented
+    description: "contact:info returns infData with the stored report (receivedDate, clID) and status."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "XSD infData (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11
+  - id: nicat.verification.update.reportonly
+    confidence: documented
+    description: "A contact:update may carry only a verification report (README example with an empty contact:chg)."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "README v1.1 update example (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
+      retrieved: 2026-12-11

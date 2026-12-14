@@ -1,0 +1,1 @@
+<?xml version="1.0"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><check><domain:check xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>n1.example</domain:name><domain:name>n2.example</domain:name><domain:name>n3.example</domain:name></domain:check></check><clTRID>UAT-K3</clTRID></command></epp>

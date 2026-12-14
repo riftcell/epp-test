@@ -1,0 +1,17 @@
+# Minimal seed for the testcontainers docker tests.
+contacts:
+  - id: con1
+    clID: reg-a
+    postalInfo:
+      - type: int
+        name: Test Contact
+        addr:
+          city: Berlin
+          cc: DE
+    email: test@example.com
+domains:
+  - name: a.example
+    clID: reg-a
+    crDate: "-1m"
+    exDate: "+11m"
+    registrant: con1

@@ -1,0 +1,42 @@
+# Example response fixtures for mock-epp-server --fixtures.
+# Validate with: mock-epp-server fixtures lint cmd/mock-epp-server/testdata/fixtures-example.yaml
+version: 1
+fixtures:
+  # 1. Retry logic: the first two matching creates fail with 2400, then the core answers.
+  - name: retry-create
+    match:
+      command: domain:create
+      id: "retry-*.example"
+    responses:
+      - code: 2400
+        msg: "Command failed; try again"
+      - code: 2400
+
+  # 2. Lost response: the create really happens (effect: core) but the client sees 2400.
+  - name: lost-create-response
+    match:
+      command: domain:create
+      id: "lost-*.example"
+    effect: core
+    respond:
+      code: 2400
+
+  # 3. Premium check: a fee extension in the request gets a custom check answer.
+  - name: premium-check
+    match:
+      command: domain:check
+      id: "*.premium.example"
+      extensions: [urn:ietf:params:xml:ns:fee-0.9]
+    respond:
+      code: 1000
+      resData: |
+        <domain:chkData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:cd><domain:name avail="0">{{req "id"}}</domain:name><domain:reason>premium</domain:reason></domain:cd></domain:chkData>
+
+  # 4. Per-registrar denial: every domain command from session reg-b is refused.
+  - name: reg-b-denied
+    match:
+      command: "domain:*"
+      login: reg-b
+    respond:
+      code: 2201
+      msg: "Authorization error for {{req \"clID\"}}"

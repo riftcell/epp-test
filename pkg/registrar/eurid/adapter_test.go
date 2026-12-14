@@ -197,3 +197,61 @@ func TestCreateDomain_ExtensionInFrame(t *testing.T) {
 	// The captured domain:create frame must contain an extension element.
 	drainAndAssert(t, srv, "extension")
 }
+
+// contactCreateFrame returns the first received contact:create frame.
+func contactCreateFrame(t *testing.T, srv *epp_mock.MockEPPServer) string {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case f := <-srv.Received:
+			if strings.Contains(string(f), "contact:create") {
+				return string(f)
+			}
+		case <-deadline:
+			t.Fatal("timeout: no contact:create frame received")
+			return ""
+		}
+	}
+}
+
+// TestCreateContact_DefaultTypeRegistrant proves the contact-ext type defaults to registrant.
+func TestCreateContact_DefaultTypeRegistrant(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.CreateContact(context.Background(), registrar.ContactCreateRequest{
+		ID: "EURID-1", Name: "Jane Smith", Email: "jane@example.eu", CountryCode: "BE", AuthInfo: "secret",
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, contactCreateFrame(t, srv),
+		`<contact-ext:create xmlns:contact-ext="urn:ietf:params:xml:ns:contact-ext-1.3"><contact-ext:type>registrant</contact-ext:type></contact-ext:create>`)
+}
+
+// TestCreateContact_ExplicitType proves Extensions[ContactExtNS] selects the type.
+func TestCreateContact_ExplicitType(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.CreateContact(context.Background(), registrar.ContactCreateRequest{
+		ID: "EURID-1", Name: "Jane Smith", Email: "jane@example.eu", CountryCode: "BE", AuthInfo: "secret",
+		Extensions: map[string]any{eurid.ContactExtNS: eurid.ContactExt{Type: "tech"}},
+	})
+	require.NoError(t, err)
+
+	assert.Contains(t, contactCreateFrame(t, srv), `<contact-ext:type>tech</contact-ext:type>`)
+}
+
+// TestExtensionURIs pins the five namespaces and their order.
+func TestExtensionURIs(t *testing.T) {
+	assert.Equal(t, []string{
+		"urn:ietf:params:xml:ns:contact-ext-1.3",
+		"urn:ietf:params:xml:ns:domain-ext-2.4",
+		"urn:ietf:params:xml:ns:nsgroup-1.1",
+		"urn:ietf:params:xml:ns:homoglyph-1.0",
+		"urn:ietf:params:xml:ns:dnsQuality-2.0",
+	}, eurid.ExtensionURIs())
+}

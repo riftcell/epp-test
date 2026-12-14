@@ -28,7 +28,10 @@ type Step struct {
 
 // Expect defines the assertion criteria for a step response.
 type Expect struct {
-	Code   int            `yaml:"code,omitempty"`
+	Code int `yaml:"code,omitempty"`
+	// Codes passes when the result code is any of the listed codes (Phase 12: lets one scenario run
+	// against scripted and stateful servers). Mutually exclusive with Code.
+	Codes  []int          `yaml:"codes,omitempty"`
 	Fields map[string]any `yaml:"fields,omitempty"`
 }
 
@@ -54,6 +57,11 @@ func LoadScenario(path string) (*Scenario, error) {
 	var s Scenario
 	if err := yaml.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("parse scenario %s: %w", path, err)
+	}
+	for _, st := range s.Steps {
+		if st.Expect != nil && st.Expect.Code != 0 && len(st.Expect.Codes) > 0 {
+			return nil, fmt.Errorf("parse scenario %s: step %q: set either code or codes", path, st.Name)
+		}
 	}
 	return &s, nil
 }

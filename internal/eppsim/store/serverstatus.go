@@ -1,0 +1,52 @@
+package store
+
+import "slices"
+
+// SetServerStatus adds a server* status to a domain (D-18). It is the in-process API used by Go tests
+// now and by Phase 12 seed/admin; clients cannot set server* statuses over EPP (2306).
+func (r *Registry) SetServerStatus(domain, status string) error {
+	return r.changeServerStatus(domain, status, true)
+}
+
+// ClearServerStatus removes a server* status from a domain (D-18).
+func (r *Registry) ClearServerStatus(domain, status string) error {
+	return r.changeServerStatus(domain, status, false)
+}
+
+func (r *Registry) changeServerStatus(domain, status string, set bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.clock.Now()
+	r.expireLocked(now)
+	n, err := NormalizeName(domain)
+	if err != nil {
+		return err
+	}
+	d, ok := r.domains[n]
+	if !ok {
+		return errf(KindNotFound, n, "domain does not exist")
+	}
+	if !contains(ServerStatuses, status) {
+		return errf(KindPolicy, status, "only server statuses can be set through this API")
+	}
+	nd := cloneDomain(d)
+	if set {
+		if contains(d.Statuses, status) {
+			return errf(KindPolicy, status, "status is already set")
+		}
+		if status == "serverDeleteProhibited" && contains(d.Statuses, "pendingDelete") {
+			return errf(KindProhibited, "pendingDelete", "serverDeleteProhibited cannot be combined with pendingDelete (RFC 5731 §2.3)")
+		}
+		nd.Statuses = append(nd.Statuses, status)
+		slices.Sort(nd.Statuses)
+	} else {
+		if !contains(d.Statuses, status) {
+			return errf(KindPolicy, status, "status is not set")
+		}
+		nd.Statuses = slices.DeleteFunc(nd.Statuses, func(s string) bool { return s == status })
+	}
+	r.unlinkDomain(d)
+	r.domains[nd.Name] = nd
+	r.linkDomain(nd)
+	return nil
+}

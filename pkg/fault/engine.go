@@ -3,7 +3,6 @@ package fault
 import (
 	"encoding/binary"
 	"net"
-	"strings"
 	"time"
 )
 
@@ -68,11 +67,21 @@ func (e *FaultEngine) OnLoginAttempt(_ net.Conn) (FaultAction, error) {
 	}
 }
 
-// OnOperation increments the operation counter and evaluates disconnect-after-N,
-// per-op rules, and global mismatch. Returns the FaultAction and the total delay
-// the caller should sleep before writing the response (global + per-op stacked per D-06).
-// The caller is responsible for sleeping; OnOperation does not sleep.
-func (e *FaultEngine) OnOperation(opType string) (FaultAction, time.Duration) {
+// OnOperation is OnCommand with no classified name: every rule uses raw-substring matching.
+// Kept for callers without a classifier (the RRI mock).
+func (e *FaultEngine) OnOperation(raw string) (FaultAction, time.Duration) {
+	return e.OnCommand("", raw)
+}
+
+// OnCommand increments the operation counter and evaluates disconnect-after-N, per-op
+// rules and the global mismatch field. name is the normalised command name from the
+// caller's classifier (e.g. "domain:create", "poll") or "" when the frame was not
+// classified; raw is the full frame text. Each rule's Match and FaultMismatch are matched
+// against name when it is a recognised command-name pattern ("domain:create", "domain:*",
+// "*:create", "*"), otherwise against raw with strings.Contains (v1.2.x behaviour).
+// Returns the FaultAction and the total delay the caller should sleep before writing the
+// response (global + per-op stacked per D-06). OnCommand does not sleep.
+func (e *FaultEngine) OnCommand(name, raw string) (FaultAction, time.Duration) {
 	e.opCount++
 
 	// D-04: disconnect after N successful operations. opCount > DisconnectAfter means
@@ -85,7 +94,7 @@ func (e *FaultEngine) OnOperation(opType string) (FaultAction, time.Duration) {
 
 	// D-02: per-op rules — first matching rule wins.
 	for _, rule := range e.profile.PerOp {
-		if rule.Match == "" || !strings.Contains(opType, rule.Match) {
+		if !ruleMatches(rule.Match, name, raw) {
 			continue
 		}
 		if rule.Disconnect {
@@ -100,7 +109,7 @@ func (e *FaultEngine) OnOperation(opType string) (FaultAction, time.Duration) {
 	}
 
 	// D-08: global mismatch field — applied when no per-op rule matched.
-	if e.profile.FaultMismatch != "" && strings.Contains(opType, e.profile.FaultMismatch) {
+	if ruleMatches(e.profile.FaultMismatch, name, raw) {
 		return ActionMismatch, totalDelay
 	}
 

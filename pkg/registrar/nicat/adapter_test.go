@@ -117,23 +117,6 @@ func scriptLogin(t *testing.T, srv *epp_mock.MockEPPServer, adapter *nicat.NiCAT
 	require.NoError(t, err, "Login must succeed before running operations")
 }
 
-// drainAndAssert reads frames from srv.Received and asserts at least one contains want.
-func drainAndAssert(t *testing.T, srv *epp_mock.MockEPPServer, want string) {
-	t.Helper()
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case frame := <-srv.Received:
-			if strings.Contains(string(frame), want) {
-				return
-			}
-		case <-deadline:
-			t.Errorf("timeout: no received frame contained %q", want)
-			return
-		}
-	}
-}
-
 // TestLogin_Success verifies login succeeds against MockEPPServer.
 func TestLogin_Success(t *testing.T) {
 	adapter, srv := newAdapter(t)
@@ -145,28 +128,90 @@ func TestLogin_Success(t *testing.T) {
 	require.NoError(t, err, "Login must succeed")
 }
 
-// TestCreateContact_InjectsAtExtVerification proves CreateContact triggers the
-// at-ext-verification-1.0 hook and the captured frame contains the namespace string.
-// This is the REG-03 must-have: the hook fires and injects the extension into the frame.
+// frameWith returns the first received frame containing marker.
+func frameWith(t *testing.T, srv *epp_mock.MockEPPServer, marker string) string {
+	t.Helper()
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case f := <-srv.Received:
+			if strings.Contains(string(f), marker) {
+				return string(f)
+			}
+		case <-deadline:
+			t.Fatalf("timeout: no received frame contained %q", marker)
+			return ""
+		}
+	}
+}
+
+func testReport() nicat.VerificationReport {
+	return nicat.VerificationReport{
+		Result:           "success",
+		VerificationDate: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC),
+		Method:           "ID-Check",
+	}
+}
+
+const wantReport = `<verification:report><verification:result>success</verification:result>` +
+	`<verification:verificationDate>2026-01-01T00:00:00Z</verification:verificationDate>` +
+	`<verification:method>ID-Check</verification:method></verification:report>`
+
+func createReq(ext map[string]any) registrar.ContactCreateRequest {
+	return registrar.ContactCreateRequest{
+		ID: "NICAT-1", Name: "John Doe", Email: "jdoe@example.at",
+		CountryCode: "AT", AuthInfo: "secret", Extensions: ext,
+	}
+}
+
+// TestCreateContact_InjectsAtExtVerification proves CreateContact with a report sends
+// verification:create in the XSD namespace (REG-03).
 func TestCreateContact_InjectsAtExtVerification(t *testing.T) {
+	for name, val := range map[string]any{"value": testReport(), "pointer": func() any { r := testReport(); return &r }()} {
+		t.Run(name, func(t *testing.T) {
+			adapter, srv := newAdapter(t)
+			scriptLogin(t, srv, adapter)
+			srv.Expect <- successXML
+
+			result, err := adapter.CreateContact(context.Background(), createReq(map[string]any{nicat.VerificationNS: val}))
+			require.NoError(t, err)
+			assert.Equal(t, "NICAT-1", result.ID)
+
+			frame := frameWith(t, srv, "contact:create")
+			assert.Contains(t, frame, `<verification:create xmlns:verification="http://www.nic.at/xsd/at-ext-verification-1.0">`+wantReport+`</verification:create>`)
+			assert.NotContains(t, frame, "urn:ietf:params:xml:ns:at-ext-verification-1.0")
+			assert.NotContains(t, frame, "ax:create")
+		})
+	}
+}
+
+// TestCreateContact_NoReportNoExtension proves no extension is sent without a report.
+func TestCreateContact_NoReportNoExtension(t *testing.T) {
 	adapter, srv := newAdapter(t)
 	scriptLogin(t, srv, adapter)
-
 	srv.Expect <- successXML
 
-	req := registrar.ContactCreateRequest{
-		ID:          "NICAT-1",
-		Name:        "John Doe",
-		Email:       "jdoe@example.at",
-		CountryCode: "AT",
-		AuthInfo:    "secret",
-	}
+	_, err := adapter.CreateContact(context.Background(), createReq(nil))
+	require.NoError(t, err)
 
-	// CreateContact triggers the at-ext-verification-1.0 hook — must not panic.
-	result, err := adapter.CreateContact(context.Background(), req)
-	require.NoError(t, err, "CreateContact must not error on success response")
-	assert.Equal(t, "NICAT-1", result.ID)
+	frame := frameWith(t, srv, "contact:create")
+	assert.NotContains(t, frame, "verification:")
+	assert.NotContains(t, frame, "extension")
+}
 
-	// The captured frame must contain the at-ext-verification-1.0 namespace string.
-	drainAndAssert(t, srv, "at-ext-verification-1.0")
+// TestUpdateContact_InjectsVerificationUpdate proves UpdateContact sends verification:update.
+func TestUpdateContact_InjectsVerificationUpdate(t *testing.T) {
+	adapter, srv := newAdapter(t)
+	scriptLogin(t, srv, adapter)
+	srv.Expect <- successXML
+
+	_, err := adapter.UpdateContact(context.Background(), registrar.ContactUpdateRequest{
+		ID:         "NICAT-1",
+		Extensions: map[string]any{nicat.VerificationNS: testReport()},
+	})
+	require.NoError(t, err)
+
+	frame := frameWith(t, srv, "contact:update")
+	assert.Contains(t, frame, `<verification:update xmlns:verification="http://www.nic.at/xsd/at-ext-verification-1.0">`+wantReport+`</verification:update>`)
+	assert.NotContains(t, frame, "ax:create")
 }

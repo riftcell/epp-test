@@ -311,3 +311,81 @@ func TestApplyResponseFaultFiredGuard(t *testing.T) {
 	assert.Equal(t, fault.ActionAllow, action2)
 	assert.Equal(t, normal, second, "second call must return original body unchanged")
 }
+
+func TestCommandNames(t *testing.T) {
+	names := fault.CommandNames()
+	require.Len(t, names, 22)
+	assert.Equal(t, "domain:check", names[0])
+	assert.Equal(t, "poll", names[len(names)-1])
+	for _, n := range names {
+		assert.NotContains(t, []string{"login", "logout", "hello"}, n)
+	}
+	names[0] = "mutated"
+	assert.Equal(t, "domain:check", fault.CommandNames()[0])
+}
+
+func TestRuleMatchesTable(t *testing.T) {
+	tests := []struct {
+		pattern, name, raw string
+		want               bool
+	}{
+		{"domain:create", "domain:create", `<d:create xmlns:d="urn:ietf:params:xml:ns:domain-1.0">`, true},
+		{"domain:create", "domain:check", "text mentioning domain:create", false},
+		{"domain:*", "domain:info", "", true},
+		{"domain:*", "contact:info", "", false},
+		{"*:create", "contact:create", "", true},
+		{"*:create", "host:create", "", true},
+		{"*:create", "domain:check", "", false},
+		{"*", "poll", "", true},
+		{"*", "domain:check", "", true},
+		{"poll", "poll", "", true},
+		{"example.com", "domain:info", "<x>example.com</x>", true},
+		{"check", "domain:check", "<domain:check>", true},
+		{"check", "domain:check", "<d:check>", true},
+		{"*create", "domain:create", "<domain:create>", false},
+		{"login", "", "<login>", true},
+		{"domain:create", "", "<domain:create>", true},
+		{"", "domain:create", "domain:create", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.pattern+"|"+tc.name, func(t *testing.T) {
+			e := fault.NewFaultEngine(fault.FaultProfile{PerOp: []fault.PerOpRule{{Match: tc.pattern, Mismatch: true}}})
+			action, _ := e.OnCommand(tc.name, tc.raw)
+			if tc.want {
+				assert.Equal(t, fault.ActionMismatch, action)
+			} else {
+				assert.Equal(t, fault.ActionAllow, action)
+			}
+		})
+	}
+}
+
+func TestOnCommandBehaviours(t *testing.T) {
+	t.Run("global mismatch by name", func(t *testing.T) {
+		e := fault.NewFaultEngine(fault.FaultProfile{FaultMismatch: "domain:create"})
+		a, _ := e.OnCommand("domain:create", `<d:create xmlns:d="x">`)
+		assert.Equal(t, fault.ActionMismatch, a)
+		a, _ = e.OnCommand("domain:check", "mentions domain:create")
+		assert.Equal(t, fault.ActionAllow, a)
+	})
+	t.Run("per-op disconnect glob", func(t *testing.T) {
+		e := fault.NewFaultEngine(fault.FaultProfile{PerOp: []fault.PerOpRule{{Match: "domain:*", Disconnect: true}}})
+		a, _ := e.OnCommand("domain:info", "")
+		assert.Equal(t, fault.ActionDisconnect, a)
+	})
+	t.Run("shared counter", func(t *testing.T) {
+		e := fault.NewFaultEngine(fault.FaultProfile{DisconnectAfter: 1})
+		a, _ := e.OnCommand("", "<hello/>")
+		assert.Equal(t, fault.ActionAllow, a)
+		a, _ = e.OnCommand("domain:info", "")
+		assert.Equal(t, fault.ActionDisconnect, a)
+	})
+	t.Run("delay stacking", func(t *testing.T) {
+		p := fault.FaultProfile{ResponseDelay: "100ms", PerOp: []fault.PerOpRule{{Match: "domain:*", Delay: "400ms"}}}
+		require.NoError(t, p.ParseDurations())
+		e := fault.NewFaultEngine(p)
+		a, d := e.OnCommand("domain:info", "")
+		assert.Equal(t, fault.ActionAllow, a)
+		assert.Equal(t, 500*time.Millisecond, d)
+	})
+}

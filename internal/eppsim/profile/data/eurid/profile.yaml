@@ -1,0 +1,16 @@
+# eurid registry profile data (Phase 15). Rules cite ids in ledger.yaml.
+name: eurid
+ext_uris:
+  - {uri: "urn:ietf:params:xml:ns:contact-ext-1.3", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+  - {uri: "urn:ietf:params:xml:ns:domain-ext-2.4", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+  - {uri: "urn:ietf:params:xml:ns:nsgroup-1.1", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+  - {uri: "urn:ietf:params:xml:ns:homoglyph-1.0", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+  - {uri: "urn:ietf:params:xml:ns:dnsQuality-2.0", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+defaults:
+  auth_info_ttl:
+    value: 960h
+    rules: [eurid.authinfo.ttl]
+contact:
+  types:
+    values: [registrant, billing, tech, onsite]
+    rules: [eurid.contact.type]

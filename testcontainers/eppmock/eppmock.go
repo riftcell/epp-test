@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -12,8 +11,6 @@ import (
 )
 
 const (
-	// DefaultImage is the image reference used when WithImage is not given.
-	DefaultImage = "riftcell/epp-mock:v1.2.1"
 	// EPPPort is the container port of the EPP (TLS) mock server.
 	EPPPort = "7700/tcp"
 	// RRIPort is the container port of the DENIC RRI (plain TCP) mock server.
@@ -32,6 +29,20 @@ type options struct {
 	args           []string
 	san            []string
 	startupTimeout time.Duration
+
+	mode          Mode
+	profile       string
+	seedPath      string
+	fixturesPath  string
+	replayPath    string
+	replayStrict  bool
+	clockStart    time.Time
+	clockStartSet bool
+	stateScope    StateScope
+	admin         bool
+	adminToken    string
+	adminTokenSet bool
+	requires      []string
 }
 
 // Option customises RunEPP and RunRRI.
@@ -61,6 +72,8 @@ func WithStartupTimeout(d time.Duration) Option {
 // EPPContainer is a running EPP mock server container.
 type EPPContainer struct {
 	*testcontainers.DockerContainer
+	admin      bool
+	adminToken string
 }
 
 // RRIContainer is a running RRI mock server container.
@@ -77,20 +90,38 @@ func newOptions(opts []Option) *options {
 }
 
 // RunEPP starts the EPP mock server (TLS, self-signed certificate, any credentials accepted).
+// Option and conflict errors are returned before Docker is touched.
 func RunEPP(ctx context.Context, opts ...Option) (*EPPContainer, error) {
 	o := newOptions(opts)
-
-	var cmd []string
-	if len(o.san) > 0 {
-		cmd = append(cmd, "-san", strings.Join(o.san, ","))
+	if err := o.validateEPP(); err != nil {
+		return nil, err
 	}
-	cmd = append(cmd, o.args...)
+	if err := o.checkConflicts(); err != nil {
+		return nil, err
+	}
+	if o.admin && !o.adminTokenSet {
+		tok, err := newToken()
+		if err != nil {
+			return nil, err
+		}
+		o.adminToken = tok
+	}
 
-	ctr, err := run(ctx, o, EPPPort, "mock-epp-server listening on", testcontainers.WithCmd(cmd...))
+	ports := []string{EPPPort}
+	extra := []testcontainers.ContainerCustomizer{testcontainers.WithCmd(o.eppArgs()...)}
+	if files := o.containerFiles(); len(files) > 0 {
+		extra = append(extra, testcontainers.WithFiles(files...))
+	}
+	if o.admin {
+		ports = append(ports, AdminPort)
+		extra = append(extra, testcontainers.WithEnv(map[string]string{adminTokenEnv: o.adminToken}))
+	}
+
+	ctr, err := run(ctx, o, ports, "mock-epp-server listening on", extra...)
 	if err != nil {
 		return nil, fmt.Errorf("eppmock: run epp container: %w", err)
 	}
-	return &EPPContainer{DockerContainer: ctr}, nil
+	return &EPPContainer{DockerContainer: ctr, admin: o.admin, adminToken: o.adminToken}, nil
 }
 
 // RunRRI starts the DENIC RRI mock server (plain TCP, any credentials accepted).
@@ -99,8 +130,11 @@ func RunRRI(ctx context.Context, opts ...Option) (*RRIContainer, error) {
 	if len(o.san) > 0 {
 		return nil, ErrSANNotSupported
 	}
+	if name := o.rriUnsupported(); name != "" {
+		return nil, fmt.Errorf("%w: %s", ErrEPPOnly, name)
+	}
 
-	ctr, err := run(ctx, o, RRIPort, "mock-rri-server listening on",
+	ctr, err := run(ctx, o, []string{RRIPort}, "mock-rri-server listening on",
 		testcontainers.WithEntrypoint(rriEntrypoint),
 		testcontainers.WithCmd(o.args...),
 	)
@@ -110,10 +144,20 @@ func RunRRI(ctx context.Context, opts ...Option) (*RRIContainer, error) {
 	return &RRIContainer{DockerContainer: ctr}, nil
 }
 
-func run(ctx context.Context, o *options, port, logLine string, extra ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {
+func run(ctx context.Context, o *options, ports []string, logLine string, extra ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {
+	strategies := []wait.Strategy{wait.ForLog(logLine)}
+	for _, p := range ports {
+		strategies = append(strategies, wait.ForListeningPort(p))
+		if p == AdminPort {
+			strategies = append(strategies, wait.ForHTTP("/healthz").WithPort(AdminPort))
+		}
+	}
 	customizers := []testcontainers.ContainerCustomizer{
-		testcontainers.WithExposedPorts(port),
-		testcontainers.WithWaitStrategy(wait.ForLog(logLine).WithStartupTimeout(o.startupTimeout)),
+		testcontainers.WithExposedPorts(ports...),
+		testcontainers.WithWaitStrategy(wait.ForAll(strategies...).WithStartupTimeoutDefault(o.startupTimeout).WithDeadline(o.startupTimeout)),
+	}
+	if gate := versionGate(o); gate != nil {
+		customizers = append(customizers, gate)
 	}
 	customizers = append(customizers, extra...)
 

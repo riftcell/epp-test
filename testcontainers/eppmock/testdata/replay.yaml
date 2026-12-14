@@ -1,0 +1,16 @@
+version: 1
+started: "2026-01-01T00:00:00Z"
+source: import
+tool: mock-epp-server recording import
+redacted: true
+redaction: strict
+exchanges:
+  - seq: 1
+    command: domain:info
+    id: replayed.example
+    request: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><info><domain:info xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>replayed.example</domain:name></domain:info></info><clTRID>TC-1</clTRID></command></epp>
+    response: |
+      <?xml version="1.0" encoding="UTF-8"?>
+      <epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="1000"><msg>Command completed successfully</msg></result><resData><domain:infData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>replayed.example</domain:name><domain:roid>TC1-REPLAY</domain:roid><domain:status s="ok"/><domain:crDate>2026-01-01T00:00:00Z</domain:crDate></domain:infData></resData><trID><clTRID>TC-1</clTRID><svTRID>srv-1</svTRID></trID></response></epp>

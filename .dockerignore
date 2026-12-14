@@ -4,6 +4,8 @@
 # Exclude planning and documentation artifacts — reduces build context size.
 .planning
 *.md
+# keep the vendored InterNetX licence (shipped in the image)
+!third_party/internetx/LICENSE.md
 
 # Exclude IDE/tool configuration — not part of the Go source tree.
 .claude

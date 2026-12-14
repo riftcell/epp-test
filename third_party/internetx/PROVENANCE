@@ -1,0 +1,16 @@
+Source: https://github.com/InterNetX/epp-schema-files
+Commit: eca5525cb57a9ff2cad4470c047510f59ac4f543
+Path: src/main/resources/xsd/
+Retrieved: 2026-12-11
+Licence: MIT (LICENSE.md, copied verbatim from the repository root)
+Notes: Files are verbatim and unmodified. rfc8748_fee_extension.xsd carries its own IETF Trust notice, kept as is.
+       Vendored for test-time validation of the internetx profile (Phase 15, D-15); not compiled into any binary.
+Files (sha256):
+c77baed3c63e7e4c5ac3e0e8df1bc7f73565bd399e8feeecb36b694703cefc0c  ext_domainrobot.xsd
+b137ae8864edafa350fe613d95f521285e8c60927a6857ba089f3ede7169b8eb  rfc5730_base.xsd
+8183e33176d19f13f9390ed1a471d768603726e470f059981357ce44ddcf2c08  rfc5730_shared_structure.xsd
+c95ae9364e08589fe04c10a559483d5890be2234ee717b89327c106ae5af710f  rfc5731_domain_name_mapping.xsd
+be2d63e0951a8953d6b0cbb9bbd64575220b0c396a0bc2a320c83e8bae96da76  rfc5732_host_mapping.xsd
+7e4b969955dd2eaae0e885a9532c416636783158e803e5406280afe9edf58fcf  rfc5733_contact_mapping.xsd
+f198c4883d0eb02be6c4777280bdb795f3685f97c9b2e4f3e1071d2f52362c70  rfc8748_fee_extension.xsd
+ffb377b8021b0a51499429045655887bd1d8f0b98c41a085e5e6e77993364f52  LICENSE.md
