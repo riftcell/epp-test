@@ -2,6 +2,7 @@ package eppmock
 
 import (
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -53,4 +54,17 @@ func TestReleasingMentionsVersion(t *testing.T) {
 	body := readRepoFile(t, "RELEASING.md")
 	requireContains(t, "RELEASING.md", body, "make docker-release VERSION="+ReleaseVersion)
 	requireContains(t, "RELEASING.md", body, "riftcell/epp-mock:v"+ReleaseVersion)
+}
+
+func TestModuleVersionDocumented(t *testing.T) {
+	want := "testcontainers/eppmock/v" + ModuleVersion
+	requireContains(t, "RELEASING.md", readRepoFile(t, "RELEASING.md"), want)
+	requireContains(t, "CHANGELOG.md", readRepoFile(t, "CHANGELOG.md"), want)
+}
+
+func TestChangelogDated(t *testing.T) {
+	re := regexp.MustCompile(`(?m)^## v` + regexp.QuoteMeta(ReleaseVersion) + ` - \d{4}-\d{2}-\d{2}$`)
+	if !re.MatchString(readRepoFile(t, "CHANGELOG.md")) {
+		t.Errorf("CHANGELOG.md needs a heading %q with a release date", "## v"+ReleaseVersion+" - YYYY-MM-DD")
+	}
 }

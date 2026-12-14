@@ -224,6 +224,7 @@ go test -tags unit ./...
 | `make mock-epp-server` / `make mock-rri-server` | Long-running mock server in a separate process for manual integration testing |
 | `docker run -p 7700:7700 riftcell/epp-mock:latest` | Same mock server from Docker, for clients in any language; stateful by default, `--mode=stateless` for v1.2.x behaviour (see [Docker Mock](docs/how-to-docker-mock.md)) |
 | `go test -tags integration ./...` | Integration suite against OT&E endpoints (requires credentials) |
+| `make release VERSION=X.Y.Z` | Publish a release from main (tag, image, module tag, GitHub release); add `ARGS=--dry-run` to preview. See [RELEASING.md](RELEASING.md) |
 
 See [How-To: Integration Testing](docs/how-to-integration-testing.md) for a detailed walkthrough of all three tiers, including Docker Compose examples.
 

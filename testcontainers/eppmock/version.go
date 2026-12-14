@@ -10,6 +10,8 @@ import (
 const (
 	// ReleaseVersion is the epp-mock release this module version targets. It must equal the repo VERSION file (tested).
 	ReleaseVersion = "1.3.0"
+	// ModuleVersion is this module's own release version, tagged testcontainers/eppmock/v<ModuleVersion>. scripts/release.sh reads it with grep/sed, so keep it a plain string literal on one line.
+	ModuleVersion = "0.2.0"
 	// DefaultImage is the image reference used when WithImage is not given: the exact release tag.
 	DefaultImage = "riftcell/epp-mock:v" + ReleaseVersion
 	// VersionLabel is the OCI image label the module reads to gate v1.3 options.

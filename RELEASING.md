@@ -11,9 +11,24 @@ Work is on the feature branch (`gsd/v1.3-realistic-epp-mock-server` for v1.3.0).
 - `make all` passes locally.
 - `make test-testcontainers-local` passes locally (builds the image and runs the module tests against it).
 - CI is green on the pull request to `main`.
-- The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG.md heading all name the release version. `cd testcontainers/eppmock && go test ./...` checks this, and also checks that the release notes and this file mention it.
+- The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG.md heading all name the release version, and the heading carries the release date (`## v1.3.0 - YYYY-MM-DD`, not `unreleased`). `cd testcontainers/eppmock && go test ./...` checks this, and also checks that the release notes and this file mention it.
 
-## Steps
+## Quick path
+
+Steps 1 and 2 below stay manual: date the changelog, then merge the pull request into `main`. Then, on `main` with a clean tree:
+
+    make release VERSION=1.3.0 ARGS=--dry-run
+    make release VERSION=1.3.0
+
+The dry run runs the full preflight and prints every command without executing it. The real run performs steps 3 to 9 in order and asks for confirmation before each tag push, image push and GitHub release. Flags (pass through `ARGS`): `--dry-run`, `--yes` (skip prompts; an already published image is not pushed again).
+
+Preflight fails when: the branch is not `main`; the tree is dirty; `main` differs from `origin/main`; VERSION, the VERSION file and `eppmock.ReleaseVersion` disagree; the CHANGELOG heading is undated; the release notes are missing; a release tag exists on a commit other than HEAD; or Docker is unreachable.
+
+The script is resumable: a tag that already exists on `origin` at HEAD is skipped, so after a failed run fix the cause and run it again. The module version comes from `eppmock.ModuleVersion` in `testcontainers/eppmock/version.go`, the single source of truth for the `testcontainers/eppmock/v0.2.0` tag.
+
+## Steps (manual fallback)
+
+These are the steps the script automates; use them if the script cannot be used.
 
 1. In CHANGELOG.md replace `unreleased` in the `## v1.3.0` heading with the release date, commit, and push the branch.
 2. Merge the pull request into `main`. Do not commit feature work directly on `main`.
