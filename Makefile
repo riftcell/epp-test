@@ -1,4 +1,4 @@
-.PHONY: all test test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version docker-release docker-push mock-epp-server mock-rri-server
+.PHONY: all test test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version docker-release docker-push release lint-shell mock-epp-server mock-rri-server
 
 TC_DIR := testcontainers/eppmock
 
@@ -92,7 +92,7 @@ fmt:
 # Untagged lint skips tagged test files entirely (reporting a misleading "0 issues"),
 # so unit and integration are linted explicitly — same gap `vet` closes above.
 # Install: curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.12.2
-lint: fmt
+lint: fmt lint-shell
 	golangci-lint run ./...
 	golangci-lint run --build-tags=unit ./...
 	golangci-lint run --build-tags=integration ./...
@@ -186,6 +186,17 @@ mock-epp-server:
 # or the RRI_MOCK_ADDR env var.
 mock-rri-server:
 	go run ./cmd/mock-rri-server $(ARGS)
+
+# Lint the release script when shellcheck is installed; skipped (not an error) otherwise.
+lint-shell:
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/release.sh; else echo "shellcheck not installed; skipping"; fi
+
+# Publish a release from main: tag, image, module tag, GitHub release (see RELEASING.md).
+# Preview with: make release VERSION=X.Y.Z ARGS=--dry-run
+release:
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make release VERSION=$(RELEASE_VERSION) [ARGS=--dry-run]"; exit 1; }
+	@test "$(VERSION)" = "$(RELEASE_VERSION)" || { echo "VERSION=$(VERSION) does not match the VERSION file ($(RELEASE_VERSION))"; exit 1; }
+	scripts/release.sh $(ARGS) $(VERSION)
 
 # Remove generated binaries.
 clean:
