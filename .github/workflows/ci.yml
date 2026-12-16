@@ -4,9 +4,13 @@
 # separate credentialed pipeline (see README.md for the local command).
 # The `image` job builds the mock-servers image once from the branch (dev VERSION
 # label) and every Docker job (docker-mock-services, testcontainers) loads and
-# uses that image. There are no Docker Hub pulls of the mock image and no
-# registry secrets: publishing is done by release.yml on a version tag, which calls
-# this workflow first (see RELEASING.md); this workflow itself never touches a registry.
+# uses that image. There are no Docker Hub pulls of the mock image and no push
+# credentials: publishing is done by release.yml on a version tag, which calls
+# this workflow first (see RELEASING.md); this workflow never pushes to a registry.
+# The image and testcontainers jobs log in with an optional read-only Docker Hub token
+# (repo secrets DOCKERHUB_PULL_USERNAME / DOCKERHUB_PULL_TOKEN) because anonymous pulls
+# of the base image and the Testcontainers ryuk image get throttled on shared runner
+# IPs (429). Without the secrets (fork PRs) the login is skipped and pulls are anonymous.
 # It is reusable via `workflow_call`.
 # The simulator job runs the EPP simulator and in-process mock with -race plus the
 # golden suite; build-test runs the remaining unit packages.
@@ -18,6 +22,11 @@ on:
   pull_request:
     branches: [main]
   workflow_call:
+    secrets:
+      DOCKERHUB_PULL_USERNAME:
+        required: false
+      DOCKERHUB_PULL_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -121,8 +130,17 @@ jobs:
   image:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      DOCKERHUB_PULL_USERNAME: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Docker Hub login (pull only)
+        if: env.DOCKERHUB_PULL_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       - name: Compute dev version
         id: ver
@@ -253,8 +271,18 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      DOCKERHUB_PULL_USERNAME: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
     steps:
       - uses: actions/checkout@v7
+
+      # Testcontainers pulls testcontainers/ryuk from Docker Hub.
+      - name: Docker Hub login (pull only)
+        if: env.DOCKERHUB_PULL_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
       - uses: actions/download-artifact@v8
         with:

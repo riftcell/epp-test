@@ -197,14 +197,26 @@ func TestReleaseConcurrencyDistinct(t *testing.T) {
 
 func TestReleaseSecretsScoped(t *testing.T) {
 	wf, raw := loadWorkflow(t, "release.yml")
+	// checks (the ci.yml call) may pass only the read-only pull token; see pullSecrets.
+	text := func(name string) string {
+		s := jobText(t, raw, name)
+		if name == "checks" {
+			s = secretRef.ReplaceAllStringFunc(s, func(m string) string {
+				if pullSecrets[strings.TrimPrefix(m, "secrets.")] {
+					return ""
+				}
+				return m
+			})
+		}
+		return s
+	}
 	for name, job := range wf.Jobs {
-		text := jobText(t, raw, name)
-		if strings.Contains(text, "secrets.") && envName(job) != "release" {
+		if strings.Contains(text(name), "secrets.") && envName(job) != "release" {
 			t.Errorf("job %s uses secrets without environment release", name)
 		}
 	}
 	for _, name := range []string{"resolve", "checks", "verify", "module-tag", "gh-release"} {
-		if strings.Contains(jobText(t, raw, name), "secrets.") {
+		if strings.Contains(text(name), "secrets.") {
 			t.Errorf("job %s must not reference secrets", name)
 		}
 	}

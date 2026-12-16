@@ -69,6 +69,10 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci.yml
+    # Read-only pull token only (see ci.yml); the push credentials stay in the release environment.
+    secrets:
+      DOCKERHUB_PULL_USERNAME: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
+      DOCKERHUB_PULL_TOKEN: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
 
   publish:
     needs: [resolve, checks]
