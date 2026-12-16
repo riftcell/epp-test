@@ -34,6 +34,11 @@ CI never needs registry credentials; only the `publish`, `promote` and `overview
        gh secret set DOCKERHUB_USERNAME --env release
        gh secret set DOCKERHUB_TOKEN --env release
 
+   Optional but recommended: a separate **Read-only** Docker Hub token as repository secrets, used by CI (and the release `checks` job) only to pull the base image and the Testcontainers ryuk image. Anonymous pulls from shared GitHub runner IPs can fail with `429 Too Many Requests`. Without these secrets CI pulls anonymously.
+
+       gh secret set DOCKERHUB_PULL_USERNAME
+       gh secret set DOCKERHUB_PULL_TOKEN
+
 4. Create the issue label used by the nightly job (the nightly report job also creates it with `--force`, so this is for having it before the first failure):
 
        gh label create nightly-failure --color B60205 --description "Nightly published-image test failed"
