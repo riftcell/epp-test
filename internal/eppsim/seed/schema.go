@@ -20,7 +20,9 @@ type Seed struct {
 	Hosts     []Host     `yaml:"hosts,omitempty" json:"hosts,omitempty"`
 	Domains   []Domain   `yaml:"domains,omitempty" json:"domains,omitempty"`
 	Transfers []Transfer `yaml:"transfers,omitempty" json:"transfers,omitempty"`
-	Messages  []Message  `yaml:"messages,omitempty" json:"messages,omitempty"`
+	// ContactTransfers are pending contact transfers (requires contact transfer mode).
+	ContactTransfers []ContactTransfer `yaml:"contactTransfers,omitempty" json:"contactTransfers,omitempty"`
+	Messages         []Message         `yaml:"messages,omitempty" json:"messages,omitempty"`
 }
 
 // ClockInfo is the informational clock block.
@@ -47,6 +49,7 @@ type Contact struct {
 	FaxExt     string       `yaml:"faxExt,omitempty" json:"faxExt,omitempty"`
 	Email      string       `yaml:"email,omitempty" json:"email,omitempty"`
 	Disclose   *Disclose    `yaml:"disclose,omitempty" json:"disclose,omitempty"`
+	TrDate     DateSpec     `yaml:"trDate,omitempty" json:"trDate,omitempty"` // last transfer completion; requires contact transfer mode
 }
 
 // PostalInfo is one contact postal block.
@@ -109,6 +112,13 @@ type Domain struct {
 	DSData     []DSData        `yaml:"dsData,omitempty" json:"dsData,omitempty"`         // secDNS-1.1 dsData (RFC 5910 element names)
 	MaxSigLife int             `yaml:"maxSigLife,omitempty" json:"maxSigLife,omitempty"` // seconds; requires dsData
 	RGP        *RGP            `yaml:"rgp,omitempty" json:"rgp,omitempty"`               // RGP sub-state; requires pendingDelete and --rgp
+	Grace      []GraceWindow   `yaml:"grace,omitempty" json:"grace,omitempty"`           // active grace windows; requires --rgp --grace
+}
+
+// GraceWindow is an active grace window; Type is addPeriod, renewPeriod, autoRenewPeriod or transferPeriod.
+type GraceWindow struct {
+	Type string   `yaml:"type" json:"type"`
+	End  DateSpec `yaml:"end" json:"end"`
 }
 
 // DSData is one secDNS-1.1 dsData record.
@@ -140,6 +150,13 @@ type Transfer struct {
 	Period string   `yaml:"period,omitempty" json:"period,omitempty"`
 }
 
+// ContactTransfer is a pending contact transfer.
+type ContactTransfer struct {
+	Contact string   `yaml:"contact" json:"contact"`
+	To      string   `yaml:"to,omitempty" json:"to,omitempty"` // gaining clID
+	ReDate  DateSpec `yaml:"reDate,omitempty" json:"reDate,omitempty"`
+}
+
 // Message is a poll message. ID is informational and ignored on load.
 type Message struct {
 	ID       string        `yaml:"id,omitempty" json:"id,omitempty"`
@@ -148,10 +165,19 @@ type Message struct {
 	Msg      string        `yaml:"msg,omitempty" json:"msg,omitempty"`
 	ResData  string        `yaml:"resData,omitempty" json:"resData,omitempty"` // raw XML, trusted
 	Transfer *TransferData `yaml:"transfer,omitempty" json:"transfer,omitempty"`
+	Pan      *PanData      `yaml:"panData,omitempty" json:"panData,omitempty"`
+}
+
+// PanData is the domain:panData payload of a purge/restore result poll message.
+type PanData struct {
+	Name   string   `yaml:"name" json:"name"`
+	Result bool     `yaml:"result" json:"result"`
+	Date   DateSpec `yaml:"date,omitempty" json:"date,omitempty"`
 }
 
 // TransferData is the trnData payload of a transfer poll message.
 type TransferData struct {
+	Object   string   `yaml:"object,omitempty" json:"object,omitempty"` // "" = domain, "contact"
 	Name     string   `yaml:"name,omitempty" json:"name,omitempty"`
 	TrStatus string   `yaml:"trStatus,omitempty" json:"trStatus,omitempty"`
 	ReID     string   `yaml:"reID,omitempty" json:"reID,omitempty"`

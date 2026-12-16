@@ -141,6 +141,7 @@ func (r *Registry) CreateDomain(clID string, in DomainCreate) (DomainView, error
 	if d.AuthInfo == "" {
 		d.AuthInfo = r.newAuthInfo()
 	}
+	r.openGrace(d, RGPAddPeriod, now)
 	r.domains[name] = d
 	r.linkDomain(d)
 	return r.view(d), nil
@@ -447,6 +448,7 @@ func (r *Registry) RenewDomain(clID string, in DomainRenew) (DomainView, error) 
 	nd.ExDate = newEx
 	nd.UpID = clID
 	nd.UpDate = now
+	r.openGrace(nd, RGPRenewPeriod, now)
 	r.unlinkDomain(d)
 	r.domains[nd.Name] = nd
 	r.linkDomain(nd)
@@ -477,8 +479,15 @@ func (r *Registry) DeleteDomain(clID, name string) (pending bool, err error) {
 	if subs := r.subordinateHosts(d.Name); len(subs) > 0 {
 		return false, errf(KindAssociation, subs[0], "domain has subordinate host "+subs[0])
 	}
+	if r.grace && addPeriodActive(d, now) {
+		// LIFE-03: delete inside the add grace period purges at once (full refund, no redemption).
+		r.unlinkDomain(d)
+		delete(r.domains, d.Name)
+		return false, nil
+	}
 	if r.rgp {
 		nd := cloneDomain(d)
+		nd.Grace = nil
 		nd.Statuses = append(nd.Statuses, "pendingDelete")
 		slices.Sort(nd.Statuses)
 		nd.DeleteAt = now
@@ -494,6 +503,7 @@ func (r *Registry) DeleteDomain(clID, name string) (pending bool, err error) {
 		return false, nil
 	}
 	nd := cloneDomain(d)
+	nd.Grace = nil
 	nd.Statuses = append(nd.Statuses, "pendingDelete")
 	slices.Sort(nd.Statuses)
 	nd.DeleteAt = now

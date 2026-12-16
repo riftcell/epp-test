@@ -3,6 +3,7 @@ package eppmock
 import (
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -53,12 +54,16 @@ func TestCheckImageVersion(t *testing.T) {
 }
 
 func TestMinVersion(t *testing.T) {
-	want := []string{"WithMode", "WithProfile", "WithSeed", "WithFixtures", "WithReplay", "WithReplayStrict", "WithClockStart", "WithStateScope", "WithAdmin", "WithAdminToken"}
+	want := []string{"WithMode", "WithProfile", "WithSeed", "WithFixtures", "WithReplay", "WithReplayStrict", "WithClockStart", "WithStateScope", "WithAdmin", "WithAdminToken", "WithRGP", "WithClock", "WithTransferWindow", "WithDeleteGrace", "WithSeedBytes", "WithFixturesBytes", "WithReplayBytes", "WithRecord", "WithGrace", "WithExdateMode", "WithTransferLock", "WithContactTransfer", "WithPollEvents", "WithProfileFile", "WithProfileFileBytes", "Metrics"}
 	if len(minVersion) != len(want) {
 		t.Errorf("minVersion has %d keys, want %d", len(minVersion), len(want))
 	}
 	for _, k := range want {
-		if minVersion[k] != "1.3.0" {
+		wantV := "1.3.0"
+		if k == "WithRecord" || strings.HasPrefix(k, "WithGrace") || k == "WithExdateMode" || k == "WithTransferLock" || k == "WithContactTransfer" || k == "WithPollEvents" || k == "WithProfileFile" || k == "WithProfileFileBytes" || k == "Metrics" {
+			wantV = "1.4.0"
+		}
+		if minVersion[k] != wantV {
 			t.Errorf("minVersion[%s] = %q", k, minVersion[k])
 		}
 	}
@@ -79,7 +84,32 @@ func TestDefaultImagePinned(t *testing.T) {
 	if got != "riftcell/epp-mock:v"+ReleaseVersion {
 		t.Errorf("DefaultImage = %q, not derived from ReleaseVersion", got)
 	}
-	if want := "riftcell/epp-mock:v1.3.0"; got != want {
+	if want := "riftcell/epp-mock:v1.4.0"; got != want {
 		t.Errorf("DefaultImage = %q, want %q", got, want)
+	}
+}
+
+func TestMinVersionCoversRequires(t *testing.T) {
+	src, err := os.ReadFile("options.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`require\("([A-Za-z]+)"\)`).FindAllStringSubmatch(string(src), -1)
+	if len(m) < 10 {
+		t.Fatalf("found only %d require names; regexp stale?", len(m))
+	}
+	for _, x := range m {
+		if _, ok := minVersion[x[1]]; !ok {
+			t.Errorf("minVersion has no entry for %s", x[1])
+		}
+	}
+}
+
+func TestLifecycleGate(t *testing.T) {
+	if err := checkImageVersion("img", "1.3.0", []string{"WithRGP"}); err != nil {
+		t.Errorf("1.3.0: %v", err)
+	}
+	if err := checkImageVersion("img", "", []string{"WithRGP"}); !errors.Is(err, ErrImageTooOld) {
+		t.Errorf("empty label: %v", err)
 	}
 }

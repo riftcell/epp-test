@@ -64,6 +64,8 @@ To add or change a rule:
 
 Skipping a step makes the gate fail on an orphan or unknown id.
 
+User-defined profile files (`--profile-file`) are described in [../profile-files.md](../profile-files.md); they are excluded from the generated profile docs and the evidence gate.
+
 ## Layering
 
 Commands pass through `fault -> fixture -> replay -> profile -> core`. A fixture that matches always wins over a profile answer, which is how you pin exact values. See [how-to-fixtures.md](../how-to-fixtures.md#pinning-internetx-fee-prices).

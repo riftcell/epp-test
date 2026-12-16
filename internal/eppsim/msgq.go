@@ -19,11 +19,15 @@ func msgQCount(count int, id string) string {
 }
 
 // messageResData returns the resData body of a poll message (result.Spec wraps it in <resData>): trnData for
-// transfers, else the trusted raw ResData. It returns "" when the message has neither.
+// transfers, panData for purge/restore results, else the trusted raw ResData. It returns "" when the message has neither.
 func messageResData(m store.Message) string {
 	switch {
+	case m.Transfer != nil && m.Transfer.Contact:
+		return contactTrnData(*m.Transfer)
 	case m.Transfer != nil:
 		return domainTrnData(*m.Transfer)
+	case m.Pan != nil:
+		return domainPanData(*m.Pan, m.MsgID())
 	case m.ResData != "":
 		return m.ResData
 	default:
@@ -42,4 +46,18 @@ func domainTrnData(v store.TransferView) string {
 		`<domain:acDate>` + fmtDate(v.AcDate) + `</domain:acDate>` +
 		`<domain:exDate>` + fmtDate(v.ExDate) + `</domain:exDate>` +
 		`</domain:trnData>`
+}
+
+// domainPanData renders RFC 5731 §3.3 panData. paTRID carries only a synthetic svTRID derived from the msgID; the
+// store never sees client transaction IDs, so clTRID is omitted.
+func domainPanData(p store.PanView, msgID string) string {
+	res := "0"
+	if p.Result {
+		res = "1"
+	}
+	return `<domain:panData xmlns:domain="` + command.NSDomain + `">` +
+		`<domain:name paResult="` + res + `">` + esc(p.Name) + `</domain:name>` +
+		`<domain:paTRID><domain:svTRID>MOCK-EVT-` + esc(msgID) + `</domain:svTRID></domain:paTRID>` +
+		`<domain:paDate>` + fmtDate(p.Date) + `</domain:paDate>` +
+		`</domain:panData>`
 }

@@ -1,0 +1,33 @@
+# flag env option kind  ("-" = no server flag)
+# Single table of every setting eppmock owns. A drift test in cmd/mock-epp-server
+# checks each flag/env exists on the server.
+mode EPP_MOCK_MODE WithMode string
+profile EPP_MOCK_PROFILE WithProfile string
+state-scope EPP_MOCK_STATE_SCOPE WithStateScope string
+clock-start EPP_MOCK_CLOCK_START WithClockStart rfc3339
+clock EPP_MOCK_CLOCK WithClock string
+profile-file EPP_MOCK_PROFILE_FILE WithProfileFile string
+seed EPP_MOCK_SEED WithSeed string
+fixtures EPP_MOCK_FIXTURES WithFixtures string
+replay EPP_MOCK_REPLAY WithReplay string
+replay-strict EPP_MOCK_REPLAY_STRICT WithReplayStrict bool
+admin-addr EPP_MOCK_ADMIN_ADDR WithAdmin string
+admin-token EPP_MOCK_ADMIN_TOKEN WithAdminToken secret
+san EPP_MOCK_SAN WithSAN string
+rgp EPP_MOCK_RGP WithRGP bool
+rgp-redemption EPP_MOCK_RGP_REDEMPTION WithRGP duration
+rgp-pending-delete EPP_MOCK_RGP_PENDING_DELETE WithRGP duration
+rgp-pending-restore EPP_MOCK_RGP_PENDING_RESTORE WithRGP duration
+transfer-window EPP_MOCK_TRANSFER_WINDOW WithTransferWindow duration
+delete-grace EPP_MOCK_DELETE_GRACE WithDeleteGrace duration
+record EPP_MOCK_RECORD WithRecord string
+redact EPP_MOCK_REDACT WithRecord string
+grace EPP_MOCK_GRACE WithGrace bool
+add-grace EPP_MOCK_ADD_GRACE WithGrace duration
+renew-grace EPP_MOCK_RENEW_GRACE WithGrace duration
+autorenew-grace EPP_MOCK_AUTORENEW_GRACE WithGrace duration
+transfer-grace EPP_MOCK_TRANSFER_GRACE WithGrace duration
+exdate-mode EPP_MOCK_EXDATE_MODE WithExdateMode string
+transfer-lock EPP_MOCK_TRANSFER_LOCK WithTransferLock duration
+contact-transfer EPP_MOCK_CONTACT_TRANSFER WithContactTransfer bool
+poll-events EPP_MOCK_POLL_EVENTS WithPollEvents string

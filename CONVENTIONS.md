@@ -177,6 +177,12 @@ func TestDomainLifecycle(t *testing.T) {
 }
 ```
 
+### Compatibility guard (v1.3 bytes)
+
+- `internal/eppsim/testdata/golden/` is immutable relative to tag v1.3.0; `make test-compat` fails on any diff (and fails loudly if the tag is missing).
+- Every new v1.4 option (Phases 21-23) must append a zero-value entry to `v14ZeroOptions` in `internal/eppsim/compat_v13_test.go` in the same commit that adds the option.
+- Never regenerate `internal/eppsim/testdata/compat` or the golden files. A stateful transcript golden is recorded from a v1.3.0 worktree, and only when it asserts v1.3 behaviour.
+
 ### Table-driven tests
 
 Use `t.Run(tc.name, ...)` subtests for all cases that share setup:
@@ -371,3 +377,11 @@ Viper's `AutomaticEnv` works for statically known struct keys. For the `map[stri
 ---
 
 *This document is versioned with the repository. Update it when a new convention is established; do not leave tacit conventions undocumented.*
+
+---
+
+## Release tooling
+
+- Release logic lives in `scripts/*.sh`, with offline tests in `internal/releasescript` that use PATH shims for git, gh, make, docker and curl.
+- Workflow YAML stays thin and is checked by structure tests.
+- All `scripts/*.sh` are shellchecked by `make lint-shell`, and CI installs shellcheck.

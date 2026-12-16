@@ -10,9 +10,9 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 
-	"github.com/riftcell/epp-test/internal/eppsim/command"
 	"github.com/riftcell/epp-test/pkg/epp/frame"
 )
 
@@ -72,7 +72,8 @@ func Direction(doc []byte) Dir {
 type Document struct {
 	Body   []byte
 	Offset int64
-	Line   int // 0 for frame input
+	Line   int       // 0 for frame input
+	Time   time.Time // capture time for pcap input; zero for frames/xml
 }
 
 // Diagnostic describes input that could not be used.
@@ -219,9 +220,13 @@ func scanDocument(data []byte) (int, error) {
 
 // ImportOptions configures Import.
 type ImportOptions struct {
-	Format      string         // "auto" | "frames" | "xml"
-	StripPrefix *regexp.Regexp // xml only; applied to each line before scanning
-	MaxInput    int64          // xml only; <= 0 = 256 MiB
+	Format      string         // "auto" | "frames" | "xml" | "pcap"
+	StripPrefix *regexp.Regexp // xml only; applied to each line before scanning (ignored for pcap)
+	MaxInput    int64          // xml and pcap; <= 0 = 256 MiB
+	Ports       []uint16       // pcap only; import only flows with one of these endpoint ports (empty = all)
+	Report      *PcapReport    // pcap only; optional out-parameter describing the flows found
+
+	limits *pcapLimits // tests and fuzzing: overrides the pcap caps
 }
 
 // Import reads a client-side wire log and records every command/response pair through w. Login
@@ -233,12 +238,15 @@ func Import(r io.Reader, opts ImportOptions, w *Writer) ([]Diagnostic, error) {
 	if format == "" {
 		format = "auto"
 	}
-	if format != "auto" && format != "frames" && format != "xml" {
-		return nil, fmt.Errorf("record: format %q: must be auto, frames or xml", opts.Format)
+	if format != "auto" && format != "frames" && format != "xml" && format != "pcap" {
+		return nil, fmt.Errorf("record: format %q: must be auto, frames, xml or pcap", opts.Format)
 	}
 	br := bufio.NewReader(r)
 	if format == "auto" {
 		format = sniffFormat(br)
+	}
+	if format == "pcap" {
+		return importPcap(br, opts, w)
 	}
 	var (
 		docs  []Document
@@ -259,6 +267,9 @@ func Import(r io.Reader, opts ImportOptions, w *Writer) ([]Diagnostic, error) {
 // sniffFormat chooses frames when the input starts with a plausible length header followed by XML.
 func sniffFormat(br *bufio.Reader) string {
 	p, _ := br.Peek(64) //nolint:errcheck // a short peek only means a short input
+	if isPcapMagic(p) {
+		return "pcap"
+	}
 	if len(p) < 5 {
 		return "xml"
 	}
@@ -275,52 +286,6 @@ func sniffFormat(br *bufio.Reader) string {
 
 func (d Document) diag(msg string) Diagnostic {
 	return Diagnostic{Offset: d.Offset, Line: d.Line, Msg: msg}
-}
-
-func pairDocs(docs []Document, w *Writer) []Diagnostic {
-	var (
-		diags   []Diagnostic
-		pending *Document
-		login   bool
-	)
-	dropPending := func() {
-		if pending != nil {
-			diags = append(diags, pending.diag("command has no response"))
-			pending = nil
-		}
-	}
-	for i := range docs {
-		d := docs[i]
-		switch rootKind(d.Body) {
-		case "hello":
-			dropPending()
-		case "greeting":
-			w.ObserveGreeting(d.Body)
-		case "command":
-			dropPending()
-			pending = &docs[i]
-			login = command.Parse(d.Body).Name == "login"
-		case "response":
-			if pending == nil {
-				diags = append(diags, d.diag("response with no command"))
-				continue
-			}
-			req := pending
-			pending = nil
-			if login {
-				w.count("login")
-				continue
-			}
-			if want, got := command.Parse(req.Body).ClTRID, responseClTRID(d.Body); want != "" && got != "" && want != got {
-				diags = append(diags, d.diag(fmt.Sprintf("response clTRID differs from command clTRID (command at %s)", where(*req))))
-			}
-			_ = w.Record(req.Body, d.Body) //nolint:errcheck // write failures are reported once through the writer warn hook
-		default:
-			diags = append(diags, d.diag("not an EPP command, response or greeting"))
-		}
-	}
-	dropPending()
-	return diags
 }
 
 func where(d Document) string {

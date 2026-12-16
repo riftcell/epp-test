@@ -5,6 +5,7 @@ package eppmock_test
 import (
 	"context"
 	"crypto/tls"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -120,5 +121,41 @@ func TestRunEPP_ResetRestoresSeed(t *testing.T) {
 	conn2 := eppSession(t, addr, "reg-a")
 	if got := cmd(t, conn2, domainCmd("info", "a.example"), "tc-4"); !strings.Contains(got, `code="1000"`) {
 		t.Fatalf("seed not restored after Reset: %q", got)
+	}
+}
+
+func readTD(t *testing.T, name string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(td(name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func TestSeedBytesDocker(t *testing.T) {
+	_, addr := startEPPC(t, eppmock.WithSeedBytes(readTD(t, "seed.yaml")))
+	conn := eppSession(t, addr, "reg-a")
+	got := cmd(t, conn, domainCmd("info", "a.example"), "tc-2")
+	if !strings.Contains(got, `code="1000"`) || !strings.Contains(got, "<domain:name>a.example</domain:name>") {
+		t.Fatalf("seeded domain not returned: %q", got)
+	}
+}
+
+func TestFixturesBytesDocker(t *testing.T) {
+	_, addr := startEPPC(t, eppmock.WithFixturesBytes(readTD(t, "fixtures.yaml")))
+	conn := eppSession(t, addr, "reg-a")
+	got := cmd(t, conn, `<create><domain:create xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>tc-fail-1.example</domain:name><domain:period unit="y">1</domain:period><domain:authInfo><domain:pw>secret</domain:pw></domain:authInfo></domain:create></create>`, "tc-2")
+	if !strings.Contains(got, `code="2400"`) || !strings.Contains(got, "Command failed (fixture)") {
+		t.Fatalf("fixture response not returned: %q", got)
+	}
+}
+
+func TestReplayBytesDocker(t *testing.T) {
+	_, addr := startEPPC(t, eppmock.WithReplayBytes(readTD(t, "replay.yaml")), eppmock.WithReplayStrict())
+	conn := eppSession(t, addr, "reg-a")
+	got := cmd(t, conn, domainCmd("info", "replayed.example"), "tc-2")
+	if !strings.Contains(got, `code="1000"`) || !strings.Contains(got, "TC1-REPLAY") {
+		t.Fatalf("recorded response not replayed: %q", got)
 	}
 }

@@ -3,14 +3,16 @@ package main
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"strconv"
 
 	"github.com/riftcell/epp-test/pkg/epp/record"
 )
 
-const recordingUsage = "usage: mock-epp-server recording import [--format auto|frames|xml] [--redact strict|names|none] [--strip-prefix REGEXP] [--force] -o <out.yaml> <in|->\n       mock-epp-server recording lint <file>"
+const recordingUsage = "usage: mock-epp-server recording import [--format auto|frames|xml|pcap] [--redact strict|names|none] [--strip-prefix REGEXP] [--port N]... [--force] -o <out.yaml> <in|->\n       mock-epp-server recording lint <file>"
 
 // runRecording implements `mock-epp-server recording import|lint`.
 // Exit codes: 0 ok, 1 failure or findings, 2 usage error.
@@ -29,12 +31,28 @@ func runRecording(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 	return 2
 }
 
+// portList is a repeatable --port flag.
+type portList []uint16
+
+func (p *portList) String() string { return fmt.Sprint([]uint16(*p)) }
+
+func (p *portList) Set(s string) error {
+	n, err := strconv.ParseUint(s, 10, 16)
+	if err != nil || n == 0 {
+		return fmt.Errorf("invalid port %q", s)
+	}
+	*p = append(*p, uint16(n))
+	return nil
+}
+
 func runRecordingImport(args []string, stdin io.Reader, _, stderr io.Writer) int {
 	fs := flag.NewFlagSet("recording import", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	format := fs.String("format", "auto", "input format: auto, frames or xml")
+	format := fs.String("format", "auto", "input format: auto, frames, xml or pcap")
 	redact := fs.String("redact", "strict", "redaction level: strict, names or none")
 	prefix := fs.String("strip-prefix", "", "regexp removed from every line of an xml log")
+	var ports portList
+	fs.Var(&ports, "port", "restrict pcap import to TCP flows with this port on either endpoint (repeatable)")
 	force := fs.Bool("force", false, "replace an existing output file")
 	out := fs.String("o", "", "output recording file")
 	if err := fs.Parse(args); err != nil {
@@ -51,9 +69,12 @@ func runRecordingImport(args []string, stdin io.Reader, _, stderr io.Writer) int
 		usage("%v", err)
 	}
 	switch *format {
-	case "auto", "frames", "xml":
+	case "auto", "frames", "xml", "pcap":
 	default:
-		usage("format %q: must be auto, frames or xml", *format)
+		usage("format %q: must be auto, frames, xml or pcap", *format)
+	}
+	if len(ports) > 0 && (*format == "frames" || *format == "xml") {
+		usage("--port is only valid with --format pcap or auto")
 	}
 	var strip *regexp.Regexp
 	if *prefix != "" {
@@ -94,9 +115,16 @@ func runRecordingImport(args []string, stdin io.Reader, _, stderr io.Writer) int
 		emit(stderr, "error: %v\n", err)
 		return 2
 	}
-	diags, err := record.Import(in, record.ImportOptions{Format: *format, StripPrefix: strip}, w)
+	var rep record.PcapReport
+	diags, err := record.Import(in, record.ImportOptions{Format: *format, StripPrefix: strip, Ports: []uint16(ports), Report: &rep}, w)
 	for _, d := range diags {
 		emit(stderr, "diagnostic: %s\n", d)
+	}
+	for i, f := range rep.Flows {
+		emit(stderr, "flow %d: %s: %s, %d exchanges\n", i+1, f.Endpoints, f.Status, f.Exchanges)
+	}
+	if rep.SnaplenHint {
+		emit(stderr, "note: capture truncated by snaplen; re-capture with -s 0\n")
 	}
 	if err != nil {
 		emit(stderr, "error: %v\n", err)

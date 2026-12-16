@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"log"
 	"net"
+	"strings"
 	"time"
 
 	"github.com/riftcell/epp-test/internal/eppsim"
@@ -73,8 +74,12 @@ func WithFixturesFile(path string) SimOption { return func(c *simConfig) { c.fix
 func WithReplayFile(path string) SimOption { return func(c *simConfig) { c.replayFile = path } }
 
 // WithReplayStrict answers commands with no (or no more) recorded response with 2400 instead of falling through to
-// the profile/core. It has no effect without WithReplayFile.
+// the profile/core. It requires WithReplayFile; NewSimServer fails the test otherwise.
 func WithReplayStrict() SimOption { return func(c *simConfig) { c.cfg.ReplayStrict = true } }
+
+// DefaultTransferWindow is the mock-epp-server CLI's -transfer-window default (15s). NewSimServer defaults to 0
+// (transfers stay pending until approved or rejected); to match the CLI use WithTransferWindow(epp.DefaultTransferWindow).
+const DefaultTransferWindow = eppsim.DefaultTransferWindow
 
 // WithFixturesYAML loads response fixtures from in-memory YAML; file: bodies are not available here.
 func WithFixturesYAML(data []byte) SimOption {
@@ -137,6 +142,40 @@ func WithRGPPeriods(redemption, pendingDelete, pendingRestore time.Duration) Sim
 		if pendingRestore > 0 {
 			c.cfg.RGPPendingRestore = pendingRestore
 		}
+	}
+}
+
+// WithGrace enables the RFC 3915 grace statuses (addPeriod, renewPeriod, autoRenewPeriod, transferPeriod); it needs
+// WithRGP(true), otherwise NewSimServer fails the test. A value <= 0 keeps the ICANN default (5d, 5d, 45d, 5d).
+func WithGrace(add, renew, autoRenew, transfer time.Duration) SimOption {
+	return func(c *simConfig) {
+		c.cfg.Grace = true
+		c.cfg.AddGrace, c.cfg.RenewGrace, c.cfg.AutoRenewGrace, c.cfg.TransferGrace = add, renew, autoRenew, transfer
+	}
+}
+
+// WithExpiryMode sets the behaviour when a domain reaches its exDate: "off" (default), "autorenew" or "expire".
+func WithExpiryMode(mode string) SimOption { return func(c *simConfig) { c.cfg.ExDateMode = mode } }
+
+// WithTransferLock rejects transfer requests for d after create or transfer; 0 (default) = no lock.
+func WithTransferLock(d time.Duration) SimOption {
+	return func(c *simConfig) { c.cfg.TransferLock = d }
+}
+
+// WithContactTransfer enables contact transfer commands (default off).
+func WithContactTransfer() SimOption { return func(c *simConfig) { c.cfg.ContactTransfer = true } }
+
+// WithPollEvents enables server-initiated poll messages for the given classes: purge, expiry, autorenew, restore,
+// status or all (default none). Repeated calls add classes.
+func WithPollEvents(classes ...string) SimOption {
+	return func(c *simConfig) {
+		if len(classes) == 0 {
+			return
+		}
+		if c.cfg.PollEvents != "" {
+			c.cfg.PollEvents += ","
+		}
+		c.cfg.PollEvents += strings.Join(classes, ",")
 	}
 }
 

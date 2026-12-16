@@ -42,7 +42,11 @@ func (s *Server) newRegistry(key string) *store.Registry {
 }
 
 func (s *Server) registryOptions(key string) store.Options {
+	pe, _ := store.ParsePollEvents(s.cfg.PollEvents) //nolint:errcheck // validated by NewServer
 	return store.Options{
+		Grace: s.cfg.Grace, AddGrace: s.cfg.AddGrace, RenewGrace: s.cfg.RenewGrace, AutoRenewGrace: s.cfg.AutoRenewGrace,
+		TransferGrace: s.cfg.TransferGrace, ExDateMode: store.ExDateMode(s.cfg.ExDateMode), TransferLock: s.cfg.TransferLock,
+		ContactTransfer: s.cfg.ContactTransfer, PollEvents: pe,
 		Clock:       s.clock,
 		Seed:        s.cfg.RandSeed,
 		Stream:      streamFor(key),
@@ -53,7 +57,8 @@ func (s *Server) registryOptions(key string) store.Options {
 		MaxQueue:          s.cfg.Limits.MaxQueue,
 		TransferWindow:    s.cfg.TransferWindow,
 		TransferImmediate: s.transferImmediate, AuthInfoTTL: s.authInfoTTL, AuthInfoTTLReason: s.authInfoTTLReason,
-		MaxDSRecords: s.cfg.Limits.MaxDSRecords,
+		MaxDSRecords:  s.cfg.Limits.MaxDSRecords,
+		PollTemplates: s.prof.PollTemplates(),
 	}
 }
 

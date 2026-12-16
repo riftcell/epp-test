@@ -1,6 +1,7 @@
 package eppsim
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log"
@@ -25,11 +26,16 @@ func (s *Server) handleConn(conn net.Conn) {
 		conn = tc
 	}
 
+	oc := &obsConn{Conn: conn}
+	conn = oc
+	s.metrics.Connection()
+
 	engine := fault.NewFaultEngine(s.cfg.Profile)
 	sess := newSession()
 
 	// Step 1: Connect delay + pre-greeting disconnect (D-05, D-04).
 	if action, _ := engine.OnConnect(conn); action == fault.ActionDisconnect { //nolint:errcheck // OnConnect never returns a non-nil error; conn parameter is unused in current impl
+		s.metrics.Fault("connect_disconnect")
 		return
 	}
 
@@ -45,6 +51,7 @@ func (s *Server) handleConn(conn net.Conn) {
 
 	// Step 3: Post-greeting disconnect (D-04).
 	if engine.AfterGreeting() == fault.ActionDisconnect {
+		s.metrics.Fault("greeting_disconnect")
 		return
 	}
 
@@ -69,6 +76,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		// Structural guards: reject with 2001 and keep the connection. Guard responses
 		// bypass the fault engine so they never touch its counters.
 		res := command.Parse(body)
+		setLabel(conn, res.Name)
 		if res.Guard != command.GuardNone {
 			if s.cfg.Mode == ModeStateful {
 				if !s.statefulGuard(conn, sess, res, xmlStr) {
@@ -136,6 +144,17 @@ func (s *Server) writeFrame(conn net.Conn, b []byte) error {
 	if !s.setWriteDeadline(conn) {
 		return errors.New("set write deadline")
 	}
+	if oc, ok := conn.(*obsConn); ok {
+		if oc.label != "" {
+			code := resultCode(b)
+			if oc.label == "hello" && code == "unparsed" {
+				code = "1000" // the greeting answers hello and carries no <result>
+			}
+			s.metrics.Command(oc.label, code)
+			oc.label = ""
+		}
+		conn = oc.Conn
+	}
 	if tc, ok := conn.(*tapConn); ok {
 		tc.capture(b)
 	}
@@ -160,10 +179,13 @@ func (s *Server) serveLogin(conn net.Conn, engine *fault.FaultEngine, xmlStr str
 	switch action {
 	case fault.ActionHang:
 		// Do not respond; the client's read deadline governs when the hang ends.
+		s.metrics.Fault("login_hang")
 		return true
 	case fault.ActionDisconnect:
+		s.metrics.Fault("login_disconnect")
 		return false
 	case fault.ActionDeny:
+		s.metrics.Fault("login_deny")
 		resp := s.buildResp(2200, "Authentication error; server closing connection", echoCltrid(xmlStr))
 		if err := s.writeFrame(conn, resp); err != nil {
 			log.Printf("mock-epp-server: write login-deny: %v", err)
@@ -194,9 +216,14 @@ func (s *Server) writeOpResponse(conn net.Conn, engine *fault.FaultEngine, resp 
 	if !s.setWriteDeadline(conn) {
 		return false
 	}
+	orig := resp
 	resp, writeAction := engine.ApplyResponseFault(conn, resp)
 	if writeAction == fault.ActionDisconnect {
+		s.metrics.Fault("malformed_frame")
 		return false
+	}
+	if !bytes.Equal(orig, resp) {
+		s.metrics.Fault("malformed_frame")
 	}
 	if err := s.writeFrame(conn, resp); err != nil {
 		log.Printf("mock-epp-server: write response: %v", err)
@@ -207,10 +234,14 @@ func (s *Server) writeOpResponse(conn net.Conn, engine *fault.FaultEngine, resp 
 
 // preOp runs the fault engine for one operation and sleeps any delay. It returns the action and
 // false when the connection must close.
-func preOp(engine *fault.FaultEngine, name, xmlStr string) (fault.FaultAction, bool) {
+func (s *Server) preOp(engine *fault.FaultEngine, name, xmlStr string) (fault.FaultAction, bool) {
 	action, delay := engine.OnCommand(name, xmlStr)
 	if delay > 0 {
+		s.metrics.Fault("delay")
 		time.Sleep(delay)
+	}
+	if action == fault.ActionDisconnect {
+		s.metrics.Fault("command_disconnect")
 	}
 	return action, action != fault.ActionDisconnect
 }
@@ -223,7 +254,7 @@ func (s *Server) serveLegacy(conn net.Conn, engine *fault.FaultEngine, xmlStr st
 	if logoutRe.MatchString(xmlStr) {
 		return s.serveLogout(conn, xmlStr)
 	}
-	opAction, ok := preOp(engine, "", xmlStr)
+	opAction, ok := s.preOp(engine, "", xmlStr)
 	if !ok {
 		return false
 	}
@@ -235,6 +266,7 @@ func (s *Server) serveLegacy(conn net.Conn, engine *fault.FaultEngine, xmlStr st
 
 	var resp []byte
 	if opAction == fault.ActionMismatch {
+		s.metrics.Fault("mismatch")
 		switch {
 		case strings.Contains(xmlStr, "domain:create"):
 			log.Printf("epp <- domain:create (mismatch)")
@@ -294,7 +326,7 @@ func (s *Server) serveClassified(conn net.Conn, engine *fault.FaultEngine, res c
 	if faultName == "hello" {
 		faultName = ""
 	}
-	opAction, ok := preOp(engine, faultName, xmlStr)
+	opAction, ok := s.preOp(engine, faultName, xmlStr)
 	if !ok {
 		return false
 	}
@@ -304,6 +336,7 @@ func (s *Server) serveClassified(conn net.Conn, engine *fault.FaultEngine, res c
 
 	var resp []byte
 	if opAction == fault.ActionMismatch {
+		s.metrics.Fault("mismatch")
 		switch res.Name {
 		case "domain:create":
 			log.Printf("epp <- domain:create (mismatch)")
@@ -317,8 +350,10 @@ func (s *Server) serveClassified(conn net.Conn, engine *fault.FaultEngine, res c
 	} else if fr, ok := s.statelessFixture(res); ok {
 		resp = fr
 	} else if s.replayStrict && command.IsCommandName(res.Name) {
+		s.metrics.Replay(false)
 		resp = s.buildResult(result.Spec{Code: result.CodeCommandFailed, Msg: s.logReplayMiss(res), ClTRID: res.ClTRID})
 	} else {
+		s.replayFallthrough(res)
 		resp = s.classifiedResponse(res, xmlStr)
 	}
 	return s.writeOpResponse(conn, engine, resp)

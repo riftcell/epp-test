@@ -272,3 +272,30 @@ func TestLiveNoTokenLoopback(t *testing.T) {
 	require.Error(t, err)
 	assert.Nil(t, a)
 }
+
+func TestListenBindsAndServeAnswers(t *testing.T) {
+	ln, err := admin.Listen("127.0.0.1:0", "")
+	require.NoError(t, err)
+	srv, err := eppsim.NewServer(eppsim.Config{})
+	require.NoError(t, err)
+	s := admin.Serve(ln, srv, admin.Options{})
+	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
+	resp, err := http.Get("http://" + s.Addr() + "/healthz") //nolint:noctx // test against local listener
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+}
+
+func TestListenOccupiedAddressFails(t *testing.T) {
+	ln, err := admin.Listen("127.0.0.1:0", "")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	_, err = admin.Listen(ln.Addr().String(), "")
+	require.Error(t, err)
+}
+
+func TestListenNonLoopbackNeedsToken(t *testing.T) {
+	_, err := admin.Listen("0.0.0.0:0", "")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "EPP_MOCK_ADMIN_TOKEN")
+}

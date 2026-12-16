@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"sort"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -31,17 +33,39 @@ var builders = map[string]func() Hooks{
 
 // Profile is one registry profile instance. Each Get returns a fresh value: guess-rule log state is per server.
 type Profile struct {
-	name   string
-	data   Data
-	ledger Ledger
-	byID   map[string]Rule
-	hooks  Hooks
-	fired  sync.Map                         // rule id -> struct{}; guess rules already logged (D-03)
-	logf   func(format string, args ...any) // log.Printf; tests replace it
+	name      string
+	data      Data
+	ledger    Ledger
+	byID      map[string]Rule
+	hooks     Hooks
+	user      bool                             // loaded from a user profile file
+	source    string                           // "file" for user profiles
+	base      string                           // base built-in profile of a user profile
+	lifecycle *LifecycleDefaults               // user-file lifecycle defaults; nil for built-ins
+	templates map[string]string                // user-file poll message templates
+	fired     sync.Map                         // rule id -> struct{}; guess rules already logged (D-03)
+	logf      func(format string, args ...any) // log.Printf; tests replace it
+}
+
+// LifecycleDefaults are the lifecycle defaults set by a user profile file; nil pointers mean unset.
+type LifecycleDefaults struct {
+	Grace           *bool
+	AddGrace        *time.Duration
+	RenewGrace      *time.Duration
+	AutoRenewGrace  *time.Duration
+	TransferGrace   *time.Duration
+	ExDateMode      *string
+	TransferLock    *time.Duration
+	ContactTransfer *bool
+	RGP             *bool
+	DeleteGrace     *time.Duration
 }
 
 // Defaults are the behaviour defaults of a profile.
 type Defaults struct {
+	Lifecycle     *LifecycleDefaults // user profiles only
+	PollTemplates map[string]string  // user profiles only
+
 	TransferImmediate bool          // complete authInfo transfer requests at once (nicat, D-14)
 	AuthInfoTTL       time.Duration // domain authInfo validity on the virtual clock; 0 = never expires (eurid, D-18)
 	AuthInfoTTLReason string        // extValue reason for an expired authInfo, rule-id prefixed
@@ -53,6 +77,10 @@ type Info struct {
 	Provenance string `json:"provenance"`
 	GuessRules int    `json:"guess_rules"`
 	Rules      int    `json:"rules"`
+
+	Source        string   `json:"source,omitempty"`
+	Base          string   `json:"base,omitempty"`
+	PollTemplates []string `json:"poll_templates,omitempty"`
 }
 
 // Names lists the valid profile names.
@@ -146,10 +174,45 @@ func (p *Profile) Generic() bool { return p.name == "generic" }
 
 // Label is the svID label of the greeting; "" for generic.
 func (p *Profile) Label() string {
+	if p.user {
+		return "epp-mock " + p.name + ": user-defined profile (file)"
+	}
 	if p.Generic() {
 		return ""
 	}
 	return "epp-mock " + p.name + ": " + Provenance
+}
+
+// UserDefined reports whether the profile was loaded from a user profile file.
+func (p *Profile) UserDefined() bool { return p.user }
+
+// Base returns the base built-in profile name (the profile's own name for built-ins).
+func (p *Profile) Base() string {
+	if p.base != "" {
+		return p.base
+	}
+	return p.name
+}
+
+// Source returns "file" for user profiles and "" for built-ins.
+func (p *Profile) Source() string { return p.source }
+
+// PollTemplates returns a copy of the poll message templates; nil when none.
+func (p *Profile) PollTemplates() map[string]string {
+	if len(p.templates) == 0 {
+		return nil
+	}
+	return maps.Clone(p.templates)
+}
+
+// TemplatedClasses lists the poll template classes that have a template, sorted.
+func (p *Profile) TemplatedClasses() []string {
+	out := make([]string, 0, len(p.templates))
+	for k := range p.templates {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // ExtURIs lists the extension namespaces advertised in the greeting; nil for generic.
@@ -194,14 +257,25 @@ func (p *Profile) Defaults() Defaults {
 			if len(t.Rules) > 0 {
 				id = t.Rules[0]
 			}
-			d.AuthInfoTTLReason = fmt.Sprintf("[%s] authInfo expired: valid for %d days after it was set", id, int(dur/(24*time.Hour)))
+			if p.user {
+				d.AuthInfoTTLReason = fmt.Sprintf("authInfo expired: valid for %d days after it was set", int(dur/(24*time.Hour)))
+			} else {
+				d.AuthInfoTTLReason = fmt.Sprintf("[%s] authInfo expired: valid for %d days after it was set", id, int(dur/(24*time.Hour)))
+			}
 		}
+	}
+	if p.user {
+		d.Lifecycle = p.lifecycle
+		d.PollTemplates = p.PollTemplates()
 	}
 	return d
 }
 
 // Info summarises the profile.
 func (p *Profile) Info() Info {
+	if p.user {
+		return Info{Name: p.name, Provenance: "user-defined, not verified", Source: p.source, Base: p.base, PollTemplates: p.TemplatedClasses()}
+	}
 	if p.Generic() {
 		return Info{Name: "generic", Provenance: "RFC baseline (no registry profile)"}
 	}

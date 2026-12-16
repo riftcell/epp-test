@@ -16,6 +16,7 @@ import (
 	"github.com/riftcell/epp-test/pkg/config"
 	"github.com/riftcell/epp-test/pkg/fault"
 	epp_mock "github.com/riftcell/epp-test/pkg/mock/epp"
+	"github.com/riftcell/epp-test/pkg/registrar"
 	epp "github.com/riftcell/epp-test/pkg/registrar/epp"
 	"github.com/riftcell/epp-test/pkg/runner"
 )
@@ -27,6 +28,12 @@ import (
 
 // newSimAdapter connects a GenericEPPAdapter (name "internetx", user "u") to sim over mutual TLS and logs in.
 func newSimAdapter(t *testing.T, sim *epp_mock.SimServer) *epp.GenericEPPAdapter {
+	t.Helper()
+	return newSimAdapterExt(t, sim, nil)
+}
+
+// newSimAdapterExt is newSimAdapter with the given extension URIs opted in at login (RegistrarConfig.Extensions).
+func newSimAdapterExt(t *testing.T, sim *epp_mock.SimServer, exts []string) *epp.GenericEPPAdapter {
 	t.Helper()
 
 	clientCert, err := epp_mock.GenerateClientCert(sim.CAKey, sim.CACert)
@@ -43,7 +50,7 @@ func newSimAdapter(t *testing.T, sim *epp_mock.SimServer) *epp.GenericEPPAdapter
 	port, err := strconv.Atoi(portStr)
 	require.NoError(t, err)
 
-	cfg := config.RegistrarConfig{Host: host, Port: port, Username: "u", Password: "p"}
+	cfg := config.RegistrarConfig{Host: host, Port: port, Username: "u", Password: "p", Extensions: exts}
 	adapter, err := epp.NewGenericEPPAdapter("internetx", cfg, epp.WithTLSConfig(tlsCfg))
 	require.NoError(t, err, "NewGenericEPPAdapter")
 	t.Cleanup(func() { _ = adapter.Close() })
@@ -68,6 +75,19 @@ domains:
     clID: u
     registrant: conf-reg
     authInfo: seedAuth1
+`
+
+const seedRegistrant = `
+contacts:
+  - id: conf-reg
+    clID: u
+    postalInfo:
+      - type: int
+        name: Conf Reg
+        addr:
+          city: Vienna
+          cc: AT
+    email: reg@example.test
 `
 
 const seedNegative = `
@@ -103,12 +123,16 @@ func TestSimConformance(t *testing.T) {
 		file    string
 		seed    string
 		enqueue []string
+		ext     bool // opt in to secDNS-1.1 and rgp-1.0
+		rgp     bool // sim runs the RFC 3915 redemption grace period
 	}{
 		{file: "domain_lifecycle.yaml"},
 		{file: "contact_lifecycle.yaml"},
 		{file: "host_lifecycle.yaml", seed: seedHostParent},
 		{file: "poll_lifecycle.yaml", enqueue: []string{"Conformance message 1", "Conformance message 2"}},
 		{file: "negative_tests.yaml", seed: seedNegative},
+		{file: "secdns_lifecycle.yaml", ext: true},
+		{file: "rgp_restore.yaml", seed: seedRegistrant, ext: true, rgp: true},
 	}
 	for _, row := range rows {
 		t.Run(row.file, func(t *testing.T) {
@@ -116,12 +140,19 @@ func TestSimConformance(t *testing.T) {
 			if row.seed != "" {
 				opts = append(opts, epp_mock.WithSeedYAML([]byte(row.seed)))
 			}
+			if row.rgp {
+				opts = append(opts, epp_mock.WithRGP(true))
+			}
 			sim := epp_mock.NewSimServer(t, opts...)
 			for _, m := range row.enqueue {
 				_, err := sim.Enqueue("u", m)
 				require.NoError(t, err)
 			}
-			adapter := newSimAdapter(t, sim)
+			var exts []string
+			if row.ext {
+				exts = []string{registrar.SecDNSNS, registrar.RGPNS}
+			}
+			adapter := newSimAdapterExt(t, sim, exts)
 
 			sc, err := runner.LoadScenario(row.file)
 			require.NoError(t, err)

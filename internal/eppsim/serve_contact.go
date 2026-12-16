@@ -149,6 +149,59 @@ func (s *Server) contactDelete(sess *session, frame []byte) result.Spec {
 	return result.Spec{Code: result.CodeSuccess}
 }
 
+// contactTransfer runs one contact:transfer op (RFC 5733 §3.1.3, §3.2.4); same result codes as domainTransfer.
+func (s *Server) contactTransfer(sess *session, res command.Result, frame []byte) result.Spec {
+	switch res.TransferOp {
+	case "request", "approve", "reject", "cancel", "query":
+	case "":
+		return result.Spec{Code: result.CodeSyntaxError, Value: "op", Reason: "transfer needs an op attribute: request, approve, reject, cancel or query"}
+	default:
+		return result.Spec{Code: result.CodeSyntaxError, Value: res.TransferOp, Reason: "transfer op must be request, approve, reject, cancel or query"}
+	}
+	var p command.ContactTransfer
+	if err := command.DecodeObject(frame, "transfer", command.NSContact, &p); err != nil {
+		return decodeErrSpec("contact:transfer", err)
+	}
+	var v store.TransferView
+	var err error
+	code := result.CodeSuccess
+	switch res.TransferOp {
+	case "request":
+		pw := ""
+		if p.AuthInfo != nil && p.AuthInfo.PW != nil {
+			pw = *p.AuthInfo.PW
+		}
+		v, err = sess.reg.ContactTransferRequest(sess.clID, p.ID, pw)
+	case "approve":
+		v, err = sess.reg.ContactTransferApprove(sess.clID, p.ID)
+	case "reject":
+		v, err = sess.reg.ContactTransferReject(sess.clID, p.ID)
+	case "cancel":
+		v, err = sess.reg.ContactTransferCancel(sess.clID, p.ID)
+	case "query":
+		v, err = sess.reg.ContactTransferQuery(sess.clID, p.ID)
+	}
+	if err != nil {
+		return storeErrSpec(err)
+	}
+	if res.TransferOp == "request" && v.Status == store.TrPending {
+		code = result.CodePendingAction
+	}
+	return result.Spec{Code: code, ResData: contactTrnData(v)}
+}
+
+// contactTrnData renders RFC 5733 §3.2.4 trnData: id, trStatus, reID, reDate, acID, acDate.
+func contactTrnData(v store.TransferView) string {
+	return `<contact:trnData xmlns:contact="` + command.NSContact + `">` +
+		`<contact:id>` + esc(v.Name) + `</contact:id>` +
+		`<contact:trStatus>` + esc(v.Status) + `</contact:trStatus>` +
+		`<contact:reID>` + esc(v.ReID) + `</contact:reID>` +
+		`<contact:reDate>` + fmtDate(v.ReDate) + `</contact:reDate>` +
+		`<contact:acID>` + esc(v.AcID) + `</contact:acID>` +
+		`<contact:acDate>` + fmtDate(v.AcDate) + `</contact:acDate>` +
+		`</contact:trnData>`
+}
+
 func contactCreData(c store.Contact) string {
 	return `<contact:creData xmlns:contact="` + command.NSContact + `">` +
 		`<contact:id>` + esc(c.ID) + `</contact:id>` +
@@ -204,6 +257,9 @@ func contactInfData(c store.Contact, withAuth bool) string {
 	if !c.UpDate.IsZero() {
 		b.WriteString(`<contact:upID>` + esc(c.UpID) + `</contact:upID>`)
 		b.WriteString(`<contact:upDate>` + fmtDate(c.UpDate) + `</contact:upDate>`)
+	}
+	if !c.TrDate.IsZero() {
+		b.WriteString(`<contact:trDate>` + fmtDate(c.TrDate) + `</contact:trDate>`)
 	}
 	if withAuth {
 		b.WriteString(`<contact:authInfo><contact:pw>` + esc(c.AuthInfo) + `</contact:pw></contact:authInfo>`)

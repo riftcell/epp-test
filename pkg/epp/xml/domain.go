@@ -68,7 +68,13 @@ type DomainUpdateCommand struct {
 	Add *DomainUpdateAddRem `xml:"domain:add,omitempty"`
 	// Rem specifies nameservers and statuses to remove.
 	Rem *DomainUpdateAddRem `xml:"domain:rem,omitempty"`
+	// Chg is an empty domain:chg block, required by RFC 5731 when an extension
+	// (for example rgp:restore) is the only change. Nil for ordinary updates.
+	Chg *DomainUpdateChg `xml:"domain:chg,omitempty"`
 }
+
+// DomainUpdateChg is the (empty) domain:chg element.
+type DomainUpdateChg struct{}
 
 // DomainUpdateAddRem holds nameservers and statuses to add or remove in a domain update.
 type DomainUpdateAddRem struct {

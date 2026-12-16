@@ -148,3 +148,23 @@ func TestTransferScopeIsolationWire(t *testing.T) {
 	seedExample(t, a)
 	assert.Contains(t, b(domTransfer("example.com", "request", "pw-ex", "", "", "X-1")), `code="2303"`)
 }
+
+func TestTransferWindowDefaultParity(t *testing.T) {
+	// Library zero value: transfer stays pending after 16s.
+	s, _, conn := transferFixture(t, fixedCfg(t))
+	a, b := conn("reg-a"), conn("reg-b")
+	seedExample(t, a)
+	require.Contains(t, b(domTransfer("example.com", "request", "pw-ex", "", "", "X-1")), `code="1001"`)
+	s.Clock().Advance(16 * time.Second)
+	assert.Contains(t, b(domTransfer("example.com", "query", "", "", "", "X-2")), `<domain:trStatus>pending</domain:trStatus>`)
+
+	// Explicit DefaultTransferWindow approves after 15s.
+	cfg := fixedCfg(t)
+	cfg.TransferWindow = DefaultTransferWindow
+	s, _, conn = transferFixture(t, cfg)
+	a, b = conn("reg-a"), conn("reg-b")
+	seedExample(t, a)
+	require.Contains(t, b(domTransfer("example.com", "request", "pw-ex", "", "", "X-3")), `code="1001"`)
+	s.Clock().Advance(15 * time.Second)
+	assert.Contains(t, b(domTransfer("example.com", "query", "", "", "", "X-4")), `<domain:trStatus>serverApproved</domain:trStatus>`)
+}

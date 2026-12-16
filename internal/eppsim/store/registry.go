@@ -2,6 +2,7 @@
 package store
 
 import (
+	"maps"
 	"math/rand/v2"
 	"net/netip"
 	"slices"
@@ -41,6 +42,25 @@ type Options struct {
 	AuthInfoTTL time.Duration
 	// AuthInfoTTLReason is the extValue reason for an expired authInfo; "" = "authorization information has expired".
 	AuthInfoTTLReason string
+
+	// Phase 21 lifecycle settings. Every zero value reproduces v1.3 behaviour (D-01).
+
+	// Grace enables the create/renew/auto-renew/transfer grace windows (requires RGP, D-07).
+	Grace bool
+	// AddGrace, RenewGrace, AutoRenewGrace and TransferGrace are the grace durations; <= 0 = Default*Grace (only
+	// consulted when Grace is on).
+	AddGrace, RenewGrace, AutoRenewGrace, TransferGrace time.Duration
+	// ExDateMode is what happens at expiry; "" = off.
+	ExDateMode ExDateMode
+	// TransferLock blocks transfer requests this long after create or transfer; <= 0 = no lock.
+	TransferLock time.Duration
+	// ContactTransfer allows contact transfer commands; false = v1.3 behaviour.
+	ContactTransfer bool
+	// PollEvents selects server-initiated poll message classes; 0 = none.
+	PollEvents PollEvents
+	// PollTemplates overrides poll message text per class (Phase 23 D-20..D-23); set from user profile files only.
+	// nil = generic text. Validate with ValidatePollTemplates.
+	PollTemplates map[string]string
 }
 
 // Registry holds all stored objects for one scope.
@@ -71,6 +91,15 @@ type Registry struct {
 	authInfoTTL       time.Duration
 	authInfoTTLReason string
 	nextTransfer      time.Time // earliest ReDate+window among pending transfers; zero = none
+	nextEvent         time.Time // earliest of nextTransfer and nextPurge; zero = none
+
+	grace                                               bool
+	addGrace, renewGrace, autoRenewGrace, transferGrace time.Duration
+	exMode                                              ExDateMode
+	transferLock                                        time.Duration
+	contactTransfer                                     bool
+	pollEvents                                          PollEvents
+	pollTemplates                                       map[string]string
 
 	// Reverse reference indexes; only linkDomain/unlinkDomain mutate them.
 	contactRefs map[string]map[string]struct{}
@@ -99,10 +128,13 @@ type Domain struct {
 	DS                           []DSRecord      // secDNS-1.1 dsData, insertion order (D-17)
 	MaxSigLife                   int             // 0 = unset; only with len(DS) > 0
 	RGP                          *RGPState       // non-nil only in the RGP delete lifecycle (implies pendingDelete); replace-only
+	Grace                        []GraceWindow   // active grace windows (Phase 21), fixed order; replace-only
+	serverDelete                 bool            // set when expiry (not a client) started the delete; purge then applies host policy
 }
 
 // DomainView is the race-safe copy of a domain returned to callers; names are resolved under the lock.
 type DomainView struct {
+	RGPStatuses                  []string // rgpStatus values to render: delete-side status, or active grace kinds
 	Name, ROID, ClID, CrID, UpID string
 	CrDate, UpDate, ExDate       time.Time
 	TrDate                       time.Time
@@ -130,6 +162,8 @@ type Contact struct {
 	CrDate, UpDate   time.Time
 	Linked           bool                // derived on returned copies (D-15); never set on stored objects
 	Verification     *VerificationReport // nil = no report; never seeded, so nil after Load/Reset
+	Transfer         *TransferRecord     // pending or last contact transfer (opt-in contact transfer); replace-only
+	TrDate           time.Time           // last transfer completion; zero = never transferred
 }
 
 // VerificationReport is a nic.at at-ext-verification-1.0 report stored on a contact (nicat profile, Phase 15 D-13).
@@ -205,12 +239,28 @@ func (r *Registry) init(o Options) {
 	r.transferImmediate = o.TransferImmediate
 	r.authInfoTTL = o.AuthInfoTTL
 	r.authInfoTTLReason = o.AuthInfoTTLReason
+	r.grace = o.Grace
+	r.addGrace, r.renewGrace, r.autoRenewGrace, r.transferGrace = 0, 0, 0, 0
+	if o.Grace {
+		r.addGrace = durOr(o.AddGrace, DefaultAddGrace)
+		r.renewGrace = durOr(o.RenewGrace, DefaultRenewGrace)
+		r.autoRenewGrace = durOr(o.AutoRenewGrace, DefaultAutoRenewGrace)
+		r.transferGrace = durOr(o.TransferGrace, DefaultTransferGrace)
+	}
+	r.exMode = o.ExDateMode
+	if r.exMode == "" {
+		r.exMode = ExDateOff
+	}
+	r.transferLock = o.TransferLock
+	r.contactTransfer = o.ContactTransfer
+	r.pollEvents = o.PollEvents
+	r.pollTemplates = maps.Clone(o.PollTemplates)
 	r.queues = map[string][]Message{}
 	r.contactRefs = map[string]map[string]struct{}{}
 	r.hostRefs = map[*Host]map[string]struct{}{}
 	r.servedTLDs = nil
 	r.nextDomain, r.nextContact, r.nextHost, r.nextMsg = 0, 0, 0, 0
-	r.nextPurge, r.nextTransfer = time.Time{}, time.Time{}
+	r.nextPurge, r.nextTransfer, r.nextEvent = time.Time{}, time.Time{}, time.Time{}
 	r.relaxedNS = false
 	r.maxDS = o.MaxDSRecords
 	r.relaxedDS = false
@@ -249,6 +299,10 @@ func cloneContact(c *Contact) Contact {
 		v := *c.Verification
 		out.Verification = &v
 	}
+	if c.Transfer != nil {
+		t := *c.Transfer
+		out.Transfer = &t
+	}
 	out.Statuses = slices.Clone(c.Statuses)
 	out.Postal = slices.Clone(c.Postal)
 	for i := range out.Postal {
@@ -282,4 +336,38 @@ func durOr(d, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// GraceEnabled reports whether the Phase 21 grace windows are on.
+func (r *Registry) GraceEnabled() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.grace
+}
+
+// ContactTransferEnabled reports whether contact transfer commands are enabled.
+func (r *Registry) ContactTransferEnabled() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.contactTransfer
+}
+
+// lifecycleActive reports whether any Phase 21 lifecycle option is on. Caller holds r.mu.
+func (r *Registry) lifecycleActive() bool {
+	return r.grace || r.exMode == ExDateAutoRenew || r.exMode == ExDateExpire || r.transferLock > 0 ||
+		r.contactTransfer || r.pollEvents != 0
+}
+
+// Settle applies every due lifecycle event at the current clock time. It is a no-op unless a Phase 21
+// lifecycle option is active, so default (v1.3) behaviour is unchanged. Called by the control plane after clock moves.
+func (r *Registry) Settle() {
+	r.mu.RLock()
+	active := r.lifecycleActive()
+	r.mu.RUnlock()
+	if !active {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.expireLocked(r.clock.Now())
 }

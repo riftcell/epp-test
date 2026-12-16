@@ -4,12 +4,17 @@ package main
 
 import (
 	"bytes"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/gopacket/gopacket"
+	"github.com/gopacket/gopacket/layers"
+	"github.com/gopacket/gopacket/pcapgo"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -50,7 +55,9 @@ func rec(args []string, stdin string) (int, string, string) {
 func TestRecordingUsage(t *testing.T) {
 	for _, args := range [][]string{nil, {"bogus"}, {"import"}, {"import", "-o", "x"}, {"import", "-o", "x", "a", "b"},
 		{"import", "-o", "x", "--redact=bogus", "a"}, {"import", "-o", "x", "--format=bogus", "a"},
-		{"import", "-o", "x", "--strip-prefix", "(", "a"}, {"lint"}, {"lint", "a", "b"}} {
+		{"import", "-o", "x", "--strip-prefix", "(", "a"},
+		{"import", "-o", "x", "--port", "70000", "a"}, {"import", "-o", "x", "--port", "abc", "a"},
+		{"import", "-o", "x", "--format=frames", "--port", "700", "a"}, {"lint"}, {"lint", "a", "b"}} {
 		code, _, errOut := rec(args, "")
 		assert.Equal(t, 2, code, args)
 		assert.Contains(t, errOut, "usage:", args)
@@ -126,4 +133,116 @@ func TestRecordingLintErrors(t *testing.T) {
 	require.NoError(t, os.WriteFile(bad, []byte("not: [valid"), 0o600))
 	code, _, _ = rec([]string{"lint", bad}, "")
 	assert.Equal(t, 1, code)
+}
+
+// recPcap builds an Ethernet/IPv4/TCP pcap of a fake EPP session 10.0.0.1:50000 -> 10.0.0.2:700.
+// Each payload is one packet; truncate cuts the last client payload and marks the packet as snaplen-truncated.
+func recPcap(t *testing.T, payloads [][]byte, fromClient []bool, truncate bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w := pcapgo.NewWriter(&buf)
+	require.NoError(t, w.WriteFileHeader(65535, layers.LinkTypeEthernet))
+	cli := net.IPv4(10, 0, 0, 1).To4()
+	srv := net.IPv4(10, 0, 0, 2).To4()
+	seq := map[bool]uint32{true: 1000, false: 5000}
+	ts := time.Unix(1700000000, 0)
+	for i, pl := range payloads {
+		c := fromClient[i]
+		src, dst, sp, dp := cli, srv, layers.TCPPort(50000), layers.TCPPort(700)
+		if !c {
+			src, dst, sp, dp = srv, cli, dp, sp
+		}
+		orig := len(pl)
+		if truncate && i == len(payloads)-1 {
+			pl = pl[:len(pl)/2]
+		}
+		ip := &layers.IPv4{Version: 4, IHL: 5, TTL: 64, Protocol: layers.IPProtocolTCP, SrcIP: src, DstIP: dst}
+		tcp := &layers.TCP{SrcPort: sp, DstPort: dp, Seq: seq[c], ACK: true, Window: 65535}
+		require.NoError(t, tcp.SetNetworkLayerForChecksum(ip))
+		eth := &layers.Ethernet{SrcMAC: net.HardwareAddr{2, 0, 0, 0, 0, 1}, DstMAC: net.HardwareAddr{2, 0, 0, 0, 0, 2}, EthernetType: layers.EthernetTypeIPv4}
+		sb := gopacket.NewSerializeBuffer()
+		require.NoError(t, gopacket.SerializeLayers(sb, gopacket.SerializeOptions{FixLengths: true, ComputeChecksums: true}, eth, ip, tcp, gopacket.Payload(pl)))
+		data := sb.Bytes()
+		seq[c] += uint32(orig)
+		ci := gopacket.CaptureInfo{Timestamp: ts.Add(time.Duration(i) * 10 * time.Millisecond), CaptureLength: len(data), Length: len(data) + (orig - len(pl))}
+		require.NoError(t, w.WritePacket(ci, data))
+	}
+	return buf.Bytes()
+}
+
+func recSession(t *testing.T, truncate bool) []byte {
+	docs := []string{recLogin, recResp("l1"), recInfo, recResp("c1")}
+	if truncate {
+		docs = append(docs, recInfo, recResp("c1"))
+	}
+	var pls [][]byte
+	var dirs []bool
+	for i, d := range docs {
+		pls = append(pls, recFrames(t, d))
+		dirs = append(dirs, i%2 == 0)
+	}
+	return recPcap(t, pls, dirs, truncate)
+}
+
+func TestRecordingImportPcap(t *testing.T) {
+	in := writeIn(t, recSession(t, false))
+	out := filepath.Join(t.TempDir(), "out.yaml")
+	code, _, errOut := rec([]string{"import", "--format", "pcap", "-o", out, in}, "")
+	require.Equal(t, 0, code, errOut)
+	assert.Contains(t, errOut, "flow 1: ")
+	assert.Contains(t, errOut, "10.0.0.1:50000 -> 10.0.0.2:700")
+	assert.Contains(t, errOut, "1 exchanges")
+	assert.Contains(t, errOut, "imported")
+	assert.Contains(t, errOut, "imported 1 exchanges, dropped 1 login, skipped 0 (unpaired/garbled), 0 redaction failures")
+	if runtime.GOOS != "windows" {
+		st, err := os.Stat(out)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), st.Mode().Perm())
+	}
+	code, _, errOut = rec([]string{"lint", out}, "")
+	assert.Equal(t, 0, code, errOut)
+	want, err := os.ReadFile(out)
+	require.NoError(t, err)
+
+	// stdin and auto produce identical content
+	out2 := filepath.Join(t.TempDir(), "out2.yaml")
+	code, _, errOut = rec([]string{"import", "--format", "auto", "-o", out2, "-"}, string(recSession(t, false)))
+	require.Equal(t, 0, code, errOut)
+	got, err := os.ReadFile(out2)
+	require.NoError(t, err)
+	assert.Equal(t, string(want), string(got))
+}
+
+func TestRecordingImportPcapPorts(t *testing.T) {
+	in := writeIn(t, recSession(t, false))
+	dir := t.TempDir()
+	code, _, errOut := rec([]string{"import", "--port", "3000", "-o", filepath.Join(dir, "a.yaml"), in}, "")
+	assert.Equal(t, 1, code, errOut)
+	assert.Contains(t, errOut, "error: no exchanges imported")
+	code, _, errOut = rec([]string{"import", "--port", "700", "--port", "3000", "-o", filepath.Join(dir, "b.yaml"), in}, "")
+	assert.Equal(t, 0, code, errOut)
+}
+
+func TestRecordingImportPcapTLS(t *testing.T) {
+	hello := []byte{0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0, 0, 1, 0}
+	shello := []byte{0x16, 0x03, 0x03, 0x00, 0x05, 0x02, 0, 0, 1, 0}
+	in := writeIn(t, recPcap(t, [][]byte{hello, shello}, []bool{true, false}, false))
+	code, _, errOut := rec([]string{"import", "-o", filepath.Join(t.TempDir(), "o.yaml"), in}, "")
+	assert.Equal(t, 1, code, errOut)
+	assert.Contains(t, errOut, "error:")
+	assert.Contains(t, errOut, "proxy mode and --record")
+	assert.NotContains(t, errOut, "Wireshark")
+}
+
+func TestRecordingImportPcapSnaplen(t *testing.T) {
+	in := writeIn(t, recSession(t, true))
+	code, _, errOut := rec([]string{"import", "-o", filepath.Join(t.TempDir(), "o.yaml"), in}, "")
+	assert.Equal(t, 0, code, errOut)
+	assert.Equal(t, 1, strings.Count(errOut, "capture truncated by snaplen; re-capture with -s 0"))
+}
+
+func TestRecordingUsageMentionsPcap(t *testing.T) {
+	_, _, errOut := rec(nil, "")
+	assert.Contains(t, errOut, "auto|frames|xml|pcap")
+	assert.Contains(t, errOut, "--port")
 }

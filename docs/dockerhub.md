@@ -48,6 +48,7 @@ The EPP certificate is self-signed and regenerated on every start, so clients mu
 | `EPP_MOCK_IDLE_TIMEOUT` | `5m` | Close an EPP connection after this long without a complete frame; `0` disables (`-idle-timeout` overrides it) |
 | `EPP_MOCK_MAX_SESSIONS` | `256` | Max concurrent EPP connections; extra ones are logged and closed before the greeting (`-max-sessions`) |
 | `EPP_MOCK_MAX_OBJECTS` | `100000` | Max stored objects per registry (domains + contacts + hosts); more get 2400 (`-max-objects`) |
+| `EPP_MOCK_SAN` | unset | Comma-separated extra certificate SANs (hostnames or IPs), e.g. a Compose service name (`-san`) |
 | `EPP_MOCK_MAX_QUEUE` | `10000` | Max messages per poll queue (`-max-queue`); new messages are dropped and logged when full |
 | `EPP_MOCK_MAX_CHECK_NAMES` | `100` | Max names per check command; more get result 2306 (`-max-check-names`) |
 | `EPP_MOCK_MODE` | `stateful` | `stateful` or `stateless` (v1.2.2 behaviour) (`-mode`) |
@@ -67,14 +68,21 @@ The EPP certificate is self-signed and regenerated on every start, so clients mu
 | `EPP_MOCK_RGP_REDEMPTION` | `720h` | Length of the redemptionPeriod (`-rgp-redemption`) |
 | `EPP_MOCK_RGP_PENDING_DELETE` | `120h` | Length of pendingDelete after redemption (`-rgp-pending-delete`) |
 | `EPP_MOCK_RGP_PENDING_RESTORE` | `168h` | Window to send the restore report (`-rgp-pending-restore`) |
+| `EPP_MOCK_GRACE`, `EPP_MOCK_EXDATE_MODE`, `EPP_MOCK_TRANSFER_LOCK`, `EPP_MOCK_CONTACT_TRANSFER`, `EPP_MOCK_POLL_EVENTS` | off | Opt-in lifecycle realism from v1.4.0: RFC 3915 grace periods, exDate auto-renew or expiry, transfer lock, contact transfer, server-initiated poll messages |
+| `EPP_MOCK_ADD_GRACE`, `EPP_MOCK_RENEW_GRACE`, `EPP_MOCK_AUTORENEW_GRACE`, `EPP_MOCK_TRANSFER_GRACE` | `0` (5d, 5d, 45d, 5d) | Grace period lengths with `EPP_MOCK_GRACE` |
 | `EPP_MOCK_PROFILE` | `generic` | Registry profile: `generic`, `nicat`, `internetx`, `eurid` (`-profile`) |
+| `EPP_MOCK_PROFILE_FILE` | unset | Path to a user-defined profile YAML (`--profile-file`, stateful only) |
 | `EPP_MOCK_SEED` | unset | Path to a YAML seed file (`-seed`) |
 | `EPP_MOCK_FIXTURES` | unset | Path to a YAML response-fixture file (`-fixtures`) |
 | `EPP_MOCK_REPLAY` | unset | Path to a recording served as fixtures (`-replay`) |
 | `EPP_MOCK_REPLAY_STRICT` | `false` | Unrecorded commands get 2400; needs `-replay` (`-replay-strict`) |
 | `EPP_MOCK_RECORD` | unset | Record every served exchange to this new file (`-record`) |
+| `EPP_MOCK_REDACT` | `strict` | Redaction for `-record`: `strict`, `names` or `none` (unredacted, prints a warning) (`-redact`) |
 | `EPP_MOCK_UPSTREAM` | unset | Run as a recording proxy to this `host:port`; needs `-record` (`-upstream`) |
-| `EPP_MOCK_ADMIN_ADDR` | unset | Opt-in admin HTTP listener address (`-admin-addr`) |
+| `EPP_MOCK_UPSTREAM_CERT`, `EPP_MOCK_UPSTREAM_KEY` | unset | PEM client certificate and key for upstream mutual TLS (`-upstream-cert`, `-upstream-key`) |
+| `EPP_MOCK_UPSTREAM_CA` | system roots | PEM CA bundle that verifies the upstream (`-upstream-ca`) |
+| `EPP_MOCK_ALLOW_NONLOOPBACK_PROXY` | `false` | Let the recording proxy listen off loopback; required in Docker (`-allow-nonloopback-proxy`) |
+| `EPP_MOCK_ADMIN_ADDR` | unset | Opt-in admin HTTP listener address (`-admin-addr`); serves `GET /metrics` (Prometheus, bearer token) |
 | `EPP_MOCK_ADMIN_TOKEN` | unset | Bearer token for the admin listener; required off loopback (`-admin-token`) |
 | `RRI_MOCK_MAX_FRAME` | `65536` | Max frame payload in bytes (`-max-frame` overrides it); larger frames are logged and the connection closed |
 
@@ -140,7 +148,7 @@ Opt-in: set `EPP_MOCK_ADMIN_ADDR=0.0.0.0:8700` and publish the port. A non-loopb
 ## Version
 
 ```sh
-docker run --rm riftcell/epp-mock:v1.3.0 --version
+docker run --rm riftcell/epp-mock:v1.4.0 --version
 ```
 
 The image carries the label `org.opencontainers.image.version`, which the Go Testcontainers module reads.
@@ -151,11 +159,11 @@ Both protocols use a 4-byte big-endian length header, but EPP counts it (total =
 
 ## Tags
 
-`latest` follows the newest release; pin `v1.3.0`. Since v1.3.0 the default mode is stateful; use `EPP_MOCK_MODE=stateless` for v1.2.x behaviour.
+`latest` follows the newest release; pin `v1.4.0`. Since v1.3.0 the default mode is stateful; use `EPP_MOCK_MODE=stateless` for v1.2.x behaviour.
 
 ## CI
 
-GitHub Actions `services:` and GitLab CI snippets (they work with a pinned tag such as `riftcell/epp-mock:v1.3.0`): https://github.com/riftcell/epp-test/blob/main/docs/how-to-docker-mock.md#github-actions
+GitHub Actions `services:` and GitLab CI snippets (they work with a pinned tag such as `riftcell/epp-mock:v1.4.0`): https://github.com/riftcell/epp-test/blob/main/docs/how-to-docker-mock.md#github-actions
 
 ## Links
 

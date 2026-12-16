@@ -1,0 +1,99 @@
+# CLNT-01/02: DNSSEC DS lifecycle through the secdns_domain op (RFC 5910).
+# Needs the stateful sim and the secDNS-1.1 extension opted in (config `extensions:`); it is not part of the
+# scripted conformance_test.go runs. DENIC/RRI reports the secdns_domain op as unsupported.
+# Digests are quoted on purpose: an unquoted all-digit hex string would be parsed by YAML as a number.
+
+name: secdns_lifecycle
+rfc: "RFC 5910"
+matrix: [internetx, nicat, eurid]
+
+steps:
+  - name: create_contact
+    op: create_contact
+    params:
+      id: "sd-conf-c"
+      name: "Test User"
+      email: "test@example.com"
+      city: "Vienna"
+      country_code: "AT"
+      auth_info: "authTest123"
+    expect:
+      code: 1000
+
+  - name: create
+    op: create_domain
+    params:
+      name: secdns-conf.example
+      registrant: "${create_contact.ID}"
+      period: 1
+      auth_info: "domAuth99"
+      secdns:
+        max_sig_life: 604800
+        ds:
+          - key_tag: 12345
+            alg: 13
+            digest_type: 1
+            digest: "49FD46E6C4B45C55D4AC49FD46E6C4B45C55D4AC"
+    expect:
+      code: 1000
+
+  - name: info_with_ds
+    op: info_domain
+    params:
+      name: secdns-conf.example
+    expect:
+      code: 1000
+      fields:
+        SecDNS.MaxSigLife: 604800
+        SecDNS.DS.0.KeyTag: 12345
+        SecDNS.DS.0.Digest: "49FD46E6C4B45C55D4AC49FD46E6C4B45C55D4AC"
+
+  - name: swap_ds
+    op: secdns_domain
+    params:
+      name: secdns-conf.example
+      add:
+        - key_tag: 54321
+          alg: 8
+          digest_type: 2
+          digest: "38EC35D5B3A34B33C99B1C3E0D1B2D8FA4F0B7C1E7F5E5C1E2D2A5F6B1C3D4E5"
+      rem:
+        - key_tag: 12345
+          alg: 13
+          digest_type: 1
+          digest: "49FD46E6C4B45C55D4AC49FD46E6C4B45C55D4AC"
+    expect:
+      code: 1000
+
+  - name: info_after_swap
+    op: info_domain
+    params:
+      name: secdns-conf.example
+    expect:
+      code: 1000
+      fields:
+        SecDNS.DS.0.KeyTag: 54321
+
+  - name: remove_all
+    op: secdns_domain
+    params:
+      name: secdns-conf.example
+      rem_all: true
+    expect:
+      code: 1000
+
+  - name: info_without_ds
+    op: info_domain
+    params:
+      name: secdns-conf.example
+    expect:
+      code: 1000
+      fields:
+        SecDNS: null
+
+  - name: delete
+    op: delete_domain
+    params:
+      name: secdns-conf.example
+    expect:
+      code: 1000

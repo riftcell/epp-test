@@ -5,15 +5,16 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
+	"crypto/x509"
 	"errors"
 	"flag"
-	"net/http"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -327,7 +328,7 @@ func TestDeleteGraceEnvInvalid(t *testing.T) {
 
 func TestTransferWindowFlagPrecedence(t *testing.T) {
 	build := func(args ...string) time.Duration {
-		env, err := envDuration(envTransferWindow, defaultTransferWindow)
+		env, err := envDuration(envTransferWindow, eppsim.DefaultTransferWindow)
 		require.NoError(t, err)
 		fs := flag.NewFlagSet("t", flag.ContinueOnError)
 		w := fs.Duration("transfer-window", env, "")
@@ -343,7 +344,7 @@ func TestTransferWindowFlagPrecedence(t *testing.T) {
 func TestTransferWindowEnvInvalid(t *testing.T) {
 	for _, bad := range []string{"-5s", "soon"} {
 		t.Setenv(envTransferWindow, bad)
-		_, err := envDuration(envTransferWindow, defaultTransferWindow)
+		_, err := envDuration(envTransferWindow, eppsim.DefaultTransferWindow)
 		require.Error(t, err, bad)
 		assert.Contains(t, err.Error(), "EPP_MOCK_TRANSFER_WINDOW")
 	}
@@ -415,26 +416,6 @@ func TestAdminFlagsPrecedence(t *testing.T) {
 	a, tk = build("-admin-addr", "127.0.0.1:2", "-admin-token", "flagtok")
 	assert.Equal(t, "127.0.0.1:2", a)
 	assert.Equal(t, "flagtok", tk)
-}
-
-func TestStartAdminRejectsNonLoopbackWithoutToken(t *testing.T) {
-	srv, err := eppsim.NewServer(eppsim.Config{})
-	require.NoError(t, err)
-	_, err = startAdmin("0.0.0.0:0", "", srv)
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "EPP_MOCK_ADMIN_TOKEN")
-}
-
-func TestStartAdminLoopback(t *testing.T) {
-	srv, err := eppsim.NewServer(eppsim.Config{})
-	require.NoError(t, err)
-	adm, err := startAdmin("127.0.0.1:0", "", srv)
-	require.NoError(t, err)
-	resp, err := http.Get("http://" + adm.Addr() + "/healthz") //nolint:noctx // test against local listener
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-	require.NoError(t, adm.Shutdown(context.Background()))
 }
 
 func TestSeedExampleLoads(t *testing.T) {
@@ -578,20 +559,16 @@ func TestProfileBanner(t *testing.T) {
 }
 
 func TestTransferWindowExplicit(t *testing.T) {
-	old := flag.CommandLine
-	t.Cleanup(func() { flag.CommandLine = old })
-	mk := func(args ...string) {
-		flag.CommandLine = flag.NewFlagSet("t", flag.ContinueOnError)
-		flag.Duration("transfer-window", 0, "")
-		require.NoError(t, flag.CommandLine.Parse(args))
+	mk := func(args ...string) map[string]bool {
+		fs := flag.NewFlagSet("t", flag.ContinueOnError)
+		fs.Duration("transfer-window", 0, "")
+		require.NoError(t, fs.Parse(args))
+		return explicitFlags(fs)
 	}
-	mk()
-	assert.False(t, transferWindowExplicit())
-	mk("-transfer-window", "1m")
-	assert.True(t, transferWindowExplicit())
-	mk()
+	assert.False(t, transferWindowExplicit(mk()))
+	assert.True(t, transferWindowExplicit(mk("-transfer-window", "1m")))
 	t.Setenv(envTransferWindow, "1m")
-	assert.True(t, transferWindowExplicit())
+	assert.True(t, transferWindowExplicit(mk()))
 }
 
 var (
@@ -766,4 +743,119 @@ func TestStartupVersionLine(t *testing.T) {
 	assert.Contains(t, got[0], "mock-epp-server listening on")
 	assert.Contains(t, got[1], "mock-epp-server: mode=stateful")
 	assert.True(t, strings.HasSuffix(got[2], "mock-epp-server: version=dev"), got[2])
+}
+
+func occupiedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln.Addr().String()
+}
+
+func TestAdminBindFailureLeavesNoRecording(t *testing.T) {
+	rec := filepath.Join(t.TempDir(), "rec.yaml")
+	code, stderr := runExit(t, "-addr", "127.0.0.1:0", "-admin-addr", occupiedAddr(t), "-record", rec)
+	assert.NotZero(t, code, stderr)
+	assert.NoFileExists(t, rec)
+}
+
+func TestEPPBindFailureLeavesNoRecording(t *testing.T) {
+	rec := filepath.Join(t.TempDir(), "rec.yaml")
+	code, stderr := runExit(t, "-addr", occupiedAddr(t), "-record", rec)
+	assert.NotZero(t, code, stderr)
+	assert.NoFileExists(t, rec)
+}
+
+func TestRecordHappyPathCreatesFile(t *testing.T) {
+	rec := filepath.Join(t.TempDir(), "rec.yaml")
+	cmd := exec.Command(builtBinary(t), "-addr", "127.0.0.1:0", "-admin-addr", "localhost:0", "-record", rec) //nolint:gosec // test-built binary
+	pipe, err := cmd.StderrPipe()
+	require.NoError(t, err)
+	require.NoError(t, cmd.Start())
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	lines := make(chan string, 128)
+	go func() {
+		sc := bufio.NewScanner(pipe)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		close(lines)
+	}()
+	deadline := time.After(10 * time.Second)
+	for ready := false; !ready; {
+		select {
+		case l, ok := <-lines:
+			require.True(t, ok, "stderr closed early")
+			ready = strings.Contains(l, "admin listening on")
+		case <-deadline:
+			t.Fatal("timeout waiting for admin listening line")
+		}
+	}
+	assert.FileExists(t, rec)
+	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
+	go func() {
+		for range lines { //nolint:revive // drain so the child never blocks on stderr
+		}
+	}()
+	require.NoError(t, cmd.Wait())
+	assert.FileExists(t, rec)
+}
+
+func TestProxyRejectsStateScopeFlag(t *testing.T) {
+	code, stderr := runExit(t, "-upstream", "epp.example.test:700", "-record", filepath.Join(t.TempDir(), "r.yaml"), "-state-scope", "registrar")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "--state-scope")
+}
+
+func TestProxyRejectsMultipleSimFlags(t *testing.T) {
+	code, stderr := runExit(t, "-upstream", "epp.example.test:700", "-record", filepath.Join(t.TempDir(), "r.yaml"),
+		"-clock", "running", "-admin-token", "x", "-mode", "stateful")
+	assert.Equal(t, 2, code)
+	assert.Contains(t, stderr, "--clock")
+	assert.Contains(t, stderr, "--admin-token")
+	assert.Contains(t, stderr, "--mode stateful")
+}
+
+func TestProxyEnvOnlyWarns(t *testing.T) {
+	env := map[string]string{"EPP_MOCK_STATE_SCOPE": "registrar"}
+	w := proxyEnvWarnings(func(k string) string { return env[k] }, map[string]bool{})
+	require.Len(t, w, 1)
+	assert.Contains(t, w[0], "EPP_MOCK_STATE_SCOPE")
+}
+
+func sanOptions(t *testing.T, args []string) *options {
+	t.Helper()
+	fs := flag.NewFlagSet("test", flag.ContinueOnError)
+	o := registerFlags(fs, envDefaults{})
+	require.NoError(t, fs.Parse(args))
+	return o
+}
+
+func TestSANFromEnv(t *testing.T) {
+	t.Setenv(envSAN, "mock-epp,10.0.0.5")
+	o := sanOptions(t, nil)
+	require.Equal(t, "mock-epp,10.0.0.5", *o.san)
+
+	cert, err := genSelfSignedCert(splitSANs(*o.san))
+	require.NoError(t, err)
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	require.NoError(t, err)
+	assert.Contains(t, leaf.DNSNames, "mock-epp")
+	assert.Contains(t, leaf.DNSNames, "localhost")
+	var ips []string
+	for _, ip := range leaf.IPAddresses {
+		ips = append(ips, ip.String())
+	}
+	assert.Contains(t, ips, "10.0.0.5")
+}
+
+func TestSANFlagOverridesEnv(t *testing.T) {
+	t.Setenv(envSAN, "mock-epp,10.0.0.5")
+	o := sanOptions(t, []string{"-san", "other.test"})
+	assert.Equal(t, "other.test", *o.san)
+	assert.Equal(t, []string{"a", "b"}, splitSANs("a, ,b"))
 }

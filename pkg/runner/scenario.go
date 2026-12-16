@@ -33,6 +33,9 @@ type Expect struct {
 	// against scripted and stateful servers). Mutually exclusive with Code.
 	Codes  []int          `yaml:"codes,omitempty"`
 	Fields map[string]any `yaml:"fields,omitempty"`
+	// Unsupported marks a step that is expected to be reported unsupported by the registrar
+	// (errors.Is registrar.ErrUnsupported). Mutually exclusive with code, codes and fields.
+	Unsupported bool `yaml:"unsupported,omitempty"`
 }
 
 // RegistrarOverride provides registrar-specific step overrides within a scenario.
@@ -61,6 +64,9 @@ func LoadScenario(path string) (*Scenario, error) {
 	for _, st := range s.Steps {
 		if st.Expect != nil && st.Expect.Code != 0 && len(st.Expect.Codes) > 0 {
 			return nil, fmt.Errorf("parse scenario %s: step %q: set either code or codes", path, st.Name)
+		}
+		if st.Expect != nil && st.Expect.Unsupported && (st.Expect.Code != 0 || len(st.Expect.Codes) > 0 || len(st.Expect.Fields) > 0) {
+			return nil, fmt.Errorf("parse scenario %s: step %q: unsupported cannot be combined with code, codes or fields", path, st.Name)
 		}
 	}
 	return &s, nil

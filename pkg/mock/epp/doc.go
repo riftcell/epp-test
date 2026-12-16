@@ -25,6 +25,10 @@
 // modelled on public registry documentation: documentation-based, not OT&E-verified. WithStrictServices enforces
 // login service negotiation.
 //
+// Lifecycle realism is off by default: WithGrace (needs WithRGP), WithExpiryMode, WithTransferLock,
+// WithContactTransfer and WithPollEvents switch on grace statuses, expiry handling, transfer locks, contact
+// transfers and server-initiated poll messages.
+//
 // Response fixtures (WithFixturesFile, WithFixturesYAML) override matched responses ahead of the stateful core;
 // see docs/how-to-fixtures.md.
 //

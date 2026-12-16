@@ -19,6 +19,14 @@ type Snapshot struct {
 	Hosts     []SnapHost
 	Transfers []SnapTransfer // pending transfers only
 	Messages  []SnapMessage
+	// ContactTransfers lists pending contact transfers (requires contact transfer mode).
+	ContactTransfers []SnapContactTransfer
+}
+
+// SnapContactTransfer describes one pending contact transfer.
+type SnapContactTransfer struct {
+	Contact, ReID string
+	ReDate        time.Time
 }
 
 // SnapContact describes one contact.
@@ -31,6 +39,7 @@ type SnapContact struct {
 	Voice, Fax           *Phone
 	Email                string
 	Disclose             *Disclose
+	TrDate               time.Time // last transfer completion; requires contact transfer mode
 }
 
 // SnapDomain describes one domain.
@@ -42,10 +51,11 @@ type SnapDomain struct {
 	Statuses                       []string // client*, server*, pendingDelete
 	Registrant                     string
 	Contacts                       []DomainContact
-	NS                             []string   // host names
-	DS                             []DSRecord // secDNS dsData; syntax-checked, digest-length policy and the DS cap are not enforced (D-04)
-	MaxSigLife                     int        // 0 = unset; requires DS
-	RGP                            *RGPState  // RGP mode only; requires pendingDelete. Zero ResTime/PDStart = clock now. nil + pendingDelete + RGP on = redemptionPeriod
+	NS                             []string      // host names
+	DS                             []DSRecord    // secDNS dsData; syntax-checked, digest-length policy and the DS cap are not enforced (D-04)
+	MaxSigLife                     int           // 0 = unset; requires DS
+	Grace                          []GraceWindow // active grace windows; requires RGP and grace mode. nil + grace on = derived from crDate/trDate
+	RGP                            *RGPState     // RGP mode only; requires pendingDelete. Zero ResTime/PDStart = clock now. nil + pendingDelete + RGP on = redemptionPeriod
 }
 
 // SnapHost describes one host.
@@ -71,6 +81,7 @@ type SnapMessage struct {
 	Text     string
 	ResData  string
 	Transfer *TransferView
+	Pan      *PanView
 }
 
 // Load fills an empty registry from s without applying EPP command policy (Phase 12 D-04): only referential
@@ -144,10 +155,10 @@ func (r *Registry) loadLocked(s Snapshot) error {
 	r.loadHosts(&errs, s.Hosts)
 	r.linkLoaded(&errs, s.Domains)
 	r.loadTransfers(&errs, s.Transfers)
+	r.loadContactTransfers(&errs, s.ContactTransfers)
 	r.loadMessages(&errs, s.Messages)
 	if len(errs) == 0 {
-		r.scheduleNextPurge()
-		r.scheduleNextTransfer()
+		r.scheduleNextEvent()
 		if err := r.checkInvariantsLocked(); err != nil {
 			errs = append(errs, err)
 		}
@@ -212,6 +223,17 @@ func (r *Registry) loadContacts(errs *loadErrs, in []SnapContact) {
 			ID: id, ROID: fmt.Sprintf("C%d-MOCK", r.nextContact), Statuses: sortedUnique(sc.Statuses),
 			Postal: postal, Email: sc.Email, AuthInfo: sc.AuthInfo,
 			ClID: sc.ClID, CrID: sc.CrID, UpID: sc.UpID, CrDate: sc.CrDate, UpDate: sc.UpDate,
+		}
+		if !sc.TrDate.IsZero() {
+			switch {
+			case !r.contactTransfer:
+				errs.addf("contact", id, "trDate", "requires contact transfer")
+			case sc.TrDate.Before(sc.CrDate):
+				errs.addf("contact", id, "trDate", "before crDate")
+			default:
+				c.TrDate = sc.TrDate
+				c.Transfer = &TransferRecord{Status: TrClientApproved, ReID: c.ClID, ReDate: sc.TrDate, AcDate: sc.TrDate}
+			}
 		}
 		if c.CrID == "" {
 			c.CrID = c.ClID
@@ -299,13 +321,14 @@ func (r *Registry) loadDomains(errs *loadErrs, in []SnapDomain) {
 
 		ds := r.loadDS(errs, name, sd)
 		rgp := r.loadRGP(errs, name, sd, pd, deleteAt)
+		grace := r.loadGrace(errs, name, sd, pd)
 
 		r.nextDomain++
 		d := &Domain{
 			Name: name, ROID: fmt.Sprintf("%d-MOCK", r.nextDomain), ClID: sd.ClID, CrID: sd.CrID, UpID: sd.UpID,
 			CrDate: sd.CrDate, UpDate: sd.UpDate, ExDate: sd.ExDate, TrDate: sd.TrDate,
 			AuthInfo: sd.AuthInfo, AuthInfoAt: r.clock.Now(), Statuses: st, Registrant: sd.Registrant, Contacts: nilIfEmpty(cs), DeleteAt: deleteAt,
-			DS: ds, MaxSigLife: sd.MaxSigLife, RGP: rgp,
+			DS: ds, MaxSigLife: sd.MaxSigLife, RGP: rgp, Grace: grace,
 		}
 		if d.CrID == "" {
 			d.CrID = d.ClID
@@ -321,6 +344,53 @@ func (r *Registry) loadDomains(errs *loadErrs, in []SnapDomain) {
 		}
 		r.domains[name] = d
 	}
+}
+
+// loadGrace validates seeded grace windows (stored sorted in fixed kind order) or, when none are given and grace is
+// on, derives addPeriod from crDate and transferPeriod from trDate if still in the future. Renew and autoRenew
+// windows are never derived.
+func (r *Registry) loadGrace(errs *loadErrs, name string, sd SnapDomain, pd bool) []GraceWindow {
+	if len(sd.Grace) == 0 {
+		if !r.grace || pd {
+			return nil
+		}
+		now := r.clock.Now()
+		var out []GraceWindow
+		if end := sd.CrDate.Add(r.addGrace); end.After(now) {
+			out = append(out, GraceWindow{Kind: RGPAddPeriod, End: end})
+		}
+		if !sd.TrDate.IsZero() {
+			if end := sd.TrDate.Add(r.transferGrace); end.After(now) {
+				out = append(out, GraceWindow{Kind: RGPTransferPeriod, End: end})
+			}
+		}
+		return out
+	}
+	if !r.rgp || !r.grace {
+		errs.addf("domain", name, "grace", "requires RGP mode and grace mode (--rgp --grace)")
+		return nil
+	}
+	if pd {
+		errs.addf("domain", name, "grace", "not allowed on a pendingDelete domain")
+		return nil
+	}
+	var out []GraceWindow
+	seen := map[string]bool{}
+	for _, w := range sd.Grace {
+		switch {
+		case graceRank(w.Kind) >= len(graceOrder):
+			errs.addf("domain", name, "grace", "type %q must be addPeriod, renewPeriod, autoRenewPeriod or transferPeriod", w.Kind)
+		case seen[w.Kind]:
+			errs.addf("domain", name, "grace", "duplicate window %q", w.Kind)
+		case w.End.IsZero():
+			errs.addf("domain", name, "grace", "window %q needs an end", w.Kind)
+		default:
+			seen[w.Kind] = true
+			out = append(out, w)
+		}
+	}
+	slices.SortFunc(out, func(a, b GraceWindow) int { return graceRank(a.Kind) - graceRank(b.Kind) })
+	return out
 }
 
 // loadDS validates and canonicalises a seeded domain's DS records and maxSigLife. The digest-length policy and the
@@ -527,6 +597,34 @@ func (r *Registry) loadTransfers(errs *loadErrs, in []SnapTransfer) {
 	}
 }
 
+func (r *Registry) loadContactTransfers(errs *loadErrs, in []SnapContactTransfer) {
+	done := map[string]bool{}
+	for _, st := range in {
+		id := st.Contact
+		c := r.contacts[id]
+		switch {
+		case !r.contactTransfer:
+			errs.addf("contactTransfer", id, "contact", "requires contact transfer (--contact-transfer)")
+			continue
+		case c == nil:
+			errs.addf("contactTransfer", id, "contact", "contact %q does not exist", id)
+			continue
+		case done[id]:
+			errs.addf("contactTransfer", id, "contact", "more than one transfer for this contact")
+			continue
+		case st.ReID == "" || st.ReID == c.ClID:
+			errs.addf("contactTransfer", id, "reID", "requesting registrar must be set and differ from the sponsor %q", c.ClID)
+			continue
+		case st.ReDate.IsZero():
+			errs.addf("contactTransfer", id, "reDate", "required")
+			continue
+		}
+		done[id] = true
+		c.Transfer = newTransferRecord(st.ReID, c.ClID, st.ReDate, r.transferWindow, time.Time{})
+		c.Statuses = sortedUnique(append(slices.Clone(c.Statuses), "pendingTransfer"))
+	}
+}
+
 func (r *Registry) loadMessages(errs *loadErrs, in []SnapMessage) {
 	now := r.clock.Now()
 	for i, sm := range in {
@@ -538,7 +636,7 @@ func (r *Registry) loadMessages(errs *loadErrs, in []SnapMessage) {
 			errs.addf("message", fmt.Sprintf("messages[%d]", i), "clID", "poll queue for %s exceeds max-queue %d", sm.ClID, r.maxQueue)
 			continue
 		}
-		r.enqueueLocked(sm.ClID, Message{QDate: sm.QDate, Text: sm.Text, Transfer: sm.Transfer, ResData: sm.ResData}, now)
+		r.enqueueLocked(sm.ClID, Message{QDate: sm.QDate, Text: sm.Text, Transfer: sm.Transfer, Pan: sm.Pan, ResData: sm.ResData}, now)
 	}
 }
 
@@ -550,13 +648,23 @@ func (r *Registry) Snapshot() Snapshot {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var s Snapshot
+	now := r.clock.Now()
 	for _, id := range slices.Sorted(maps.Keys(r.contacts)) {
 		c := cloneContact(r.contacts[id])
+		var csts []string
+		for _, st := range c.Statuses {
+			if st != "pendingTransfer" {
+				csts = append(csts, st)
+			}
+		}
 		s.Contacts = append(s.Contacts, SnapContact{
 			ID: c.ID, ClID: c.ClID, CrID: c.CrID, UpID: c.UpID, CrDate: c.CrDate, UpDate: c.UpDate,
-			AuthInfo: c.AuthInfo, Statuses: c.Statuses, Postal: c.Postal, Voice: c.Voice, Fax: c.Fax,
-			Email: c.Email, Disclose: c.Disclose,
+			AuthInfo: c.AuthInfo, Statuses: csts, Postal: c.Postal, Voice: c.Voice, Fax: c.Fax,
+			Email: c.Email, Disclose: c.Disclose, TrDate: c.TrDate,
 		})
+		if c.Transfer != nil && c.Transfer.Status == TrPending {
+			s.ContactTransfers = append(s.ContactTransfers, SnapContactTransfer{Contact: c.ID, ReID: c.Transfer.ReID, ReDate: c.Transfer.ReDate})
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(r.hosts)) {
 		h := cloneHost(r.hosts[name])
@@ -584,6 +692,7 @@ func (r *Registry) Snapshot() Snapshot {
 			AuthInfo: d.AuthInfo, Statuses: sts, Registrant: d.Registrant,
 			Contacts: nilIfEmpty(slices.Clone(d.Contacts)), NS: ns,
 			DS: slices.Clone(d.DS), MaxSigLife: d.MaxSigLife, RGP: cloneRGP(d.RGP),
+			Grace: activeGrace(d.Grace, now),
 		})
 		if d.Transfer != nil && d.Transfer.Status == TrPending {
 			s.Transfers = append(s.Transfers, SnapTransfer{
@@ -595,7 +704,7 @@ func (r *Registry) Snapshot() Snapshot {
 		for _, m := range r.queues[clID] {
 			m = cloneMessage(m)
 			s.Messages = append(s.Messages, SnapMessage{
-				ID: m.ID, ClID: clID, QDate: m.QDate, Text: m.Text, ResData: m.ResData, Transfer: m.Transfer,
+				ID: m.ID, ClID: clID, QDate: m.QDate, Text: m.Text, ResData: m.ResData, Transfer: m.Transfer, Pan: m.Pan,
 			})
 		}
 	}
@@ -608,4 +717,15 @@ func cloneRGP(g *RGPState) *RGPState {
 	}
 	c := *g
 	return &c
+}
+
+// activeGrace returns a copy of the windows ending after now, or nil.
+func activeGrace(ws []GraceWindow, now time.Time) []GraceWindow {
+	var out []GraceWindow
+	for _, w := range ws {
+		if w.End.After(now) {
+			out = append(out, w)
+		}
+	}
+	return out
 }

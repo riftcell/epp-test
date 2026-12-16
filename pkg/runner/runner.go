@@ -153,7 +153,10 @@ func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, 
 		}
 
 		// Register cleanup for successful create_* ops.
-		registerCleanup(t, reg, step.Op, params, result, &cleanupStack)
+		// A step that errored (e.g. tolerated via expect.unsupported) created nothing to clean up.
+		if stepErr == nil {
+			registerCleanup(t, reg, step.Op, params, result, &cleanupStack)
+		}
 
 		stepResults = append(stepResults, StepResult{
 			Name:    step.Name,
@@ -225,6 +228,19 @@ func RunDir(t *testing.T, dir string, reg registrar.Registrar) {
 // assertExpect checks a step's Expect criteria against the actual result and error.
 // Returns (true, nil) on pass, (false, descriptive error) on failure.
 func assertExpect(expect *Expect, result any, stepErr error) (bool, error) {
+	unsup := errors.Is(stepErr, registrar.ErrUnsupported)
+	if expect != nil && expect.Unsupported {
+		if unsup {
+			return true, nil
+		}
+		if stepErr != nil {
+			return false, fmt.Errorf("expected registrar to report operation unsupported, got: %w", stepErr)
+		}
+		return false, errors.New("expected registrar to report operation unsupported, but the step succeeded")
+	}
+	if unsup {
+		return false, fmt.Errorf("registrar does not support this operation (add `expect: {unsupported: true}` to tolerate): %w", stepErr)
+	}
 	if expect == nil {
 		// No expectations — pass unconditionally (but propagate unexpected errors).
 		if stepErr != nil {
@@ -311,9 +327,40 @@ func allSuccess(e *Expect) bool {
 }
 
 // findField looks up wantKey in m using case-insensitive comparison.
-// Returns the value and true if found.
+// Returns the value and true if found. A key containing dots that is not a
+// literal top-level key is treated as a path: segments walk nested maps by
+// key and lists by numeric index, e.g. "SecDNS.MaxSigLife" or "RGPStatus.0".
 func findField(m map[string]any, wantKey string) (any, bool) {
-	lower := strings.ToLower(wantKey)
+	if v, ok := lookupKey(m, wantKey); ok {
+		return v, true
+	}
+	if !strings.Contains(wantKey, ".") {
+		return nil, false
+	}
+	var cur any = m
+	for _, seg := range strings.Split(wantKey, ".") {
+		switch c := cur.(type) {
+		case map[string]any:
+			v, ok := lookupKey(c, seg)
+			if !ok {
+				return nil, false
+			}
+			cur = v
+		case []any:
+			i, err := strconv.Atoi(seg)
+			if err != nil || i < 0 || i >= len(c) {
+				return nil, false
+			}
+			cur = c[i]
+		default:
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+func lookupKey(m map[string]any, key string) (any, bool) {
+	lower := strings.ToLower(key)
 	for k, v := range m {
 		if strings.ToLower(k) == lower {
 			return v, true

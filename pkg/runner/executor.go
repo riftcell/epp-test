@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/riftcell/epp-test/pkg/registrar"
 )
@@ -14,6 +15,8 @@ import (
 // wait_for_poll is dispatched specially in runner.go and is NOT in this table
 // to keep the timing/polling logic self-contained in the runner.
 var opTable = map[string]func(ctx context.Context, reg registrar.Registrar, params map[string]any) (any, error){
+	"secdns_domain":   execSecDNSDomain,
+	"restore_domain":  execRestoreDomain,
 	"check_domain":    execCheckDomain,
 	"create_domain":   execCreateDomain,
 	"info_domain":     execInfoDomain,
@@ -105,6 +108,11 @@ func execCreateDomain(ctx context.Context, reg registrar.Registrar, params map[s
 	var req registrar.DomainCreateRequest
 	if err := decodeParams(params, &req); err != nil {
 		return nil, err
+	}
+	if req.SecDNS != nil {
+		if _, ok := reg.(registrar.SecDNSManager); !ok {
+			return nil, fmt.Errorf("create_domain with secdns on %s: %w", reg.Name(), registrar.ErrUnsupported)
+		}
 	}
 	return reg.CreateDomain(ctx, req) //nolint:wrapcheck // op name supplied by YAML step; caller has full context
 }
@@ -248,4 +256,71 @@ func execLogout(ctx context.Context, reg registrar.Registrar, _ map[string]any) 
 
 func execPing(ctx context.Context, reg registrar.Registrar, _ map[string]any) (any, error) {
 	return nil, reg.Ping(ctx) //nolint:wrapcheck // op name supplied by YAML step; caller has full context
+}
+
+func execSecDNSDomain(ctx context.Context, reg registrar.Registrar, params map[string]any) (any, error) {
+	m, ok := reg.(registrar.SecDNSManager)
+	if !ok {
+		return nil, fmt.Errorf("secdns_domain on %s: %w", reg.Name(), registrar.ErrUnsupported)
+	}
+	var req registrar.SecDNSUpdate
+	if err := decodeParams(params, &req); err != nil {
+		return nil, err
+	}
+	return m.UpdateSecDNS(ctx, req) //nolint:wrapcheck // op name supplied by YAML step; caller has full context
+}
+
+// restoreReportParams is the YAML-facing form of registrar.RestoreReport (times as RFC3339 strings).
+type restoreReportParams struct {
+	PreData    string `mapstructure:"pre_data"`
+	PostData   string `mapstructure:"post_data"`
+	DelTime    string `mapstructure:"del_time"`
+	ResTime    string `mapstructure:"res_time"`
+	ResReason  string `mapstructure:"res_reason"`
+	Statement1 string `mapstructure:"statement1"`
+	Statement2 string `mapstructure:"statement2"`
+	Other      string `mapstructure:"other"`
+}
+
+func parseOptionalTime(field, v string) (time.Time, error) {
+	if v == "" {
+		return time.Time{}, nil
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("restore_domain: %s %q is not RFC3339: %w", field, v, err)
+	}
+	return t, nil
+}
+
+func execRestoreDomain(ctx context.Context, reg registrar.Registrar, params map[string]any) (any, error) {
+	r, ok := reg.(registrar.RGPRestorer)
+	if !ok {
+		return nil, fmt.Errorf("restore_domain on %s: %w", reg.Name(), registrar.ErrUnsupported)
+	}
+	name := stringParam(params, "name")
+	switch op := stringParam(params, "op"); op {
+	case "request":
+		return r.RestoreRequest(ctx, name) //nolint:wrapcheck // op name supplied by YAML step; caller has full context
+	case "report":
+		var p restoreReportParams
+		if err := decodeParams(params, &p); err != nil {
+			return nil, err
+		}
+		del, err := parseOptionalTime("del_time", p.DelTime)
+		if err != nil {
+			return nil, err
+		}
+		res, err := parseOptionalTime("res_time", p.ResTime)
+		if err != nil {
+			return nil, err
+		}
+		rep := registrar.RestoreReport{
+			PreData: p.PreData, PostData: p.PostData, DelTime: del, ResTime: res,
+			ResReason: p.ResReason, Statements: [2]string{p.Statement1, p.Statement2}, Other: p.Other,
+		}
+		return r.RestoreReport(ctx, name, rep) //nolint:wrapcheck // op name supplied by YAML step; caller has full context
+	default:
+		return nil, fmt.Errorf("restore_domain: op must be \"request\" or \"report\", got %q", op)
+	}
 }

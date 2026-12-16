@@ -24,9 +24,19 @@ func requireContains(t *testing.T, file, body, want string) {
 	}
 }
 
+// changelogHeadingRE accepts a dated release heading or the Unreleased (vX) heading.
+// D-09 dates CHANGELOG only in a separate PR after a green rc, so the bump PR must
+// pass with the Unreleased form; stable dating is enforced by scripts/release-info.sh.
+func changelogHeadingRE() *regexp.Regexp {
+	v := regexp.QuoteMeta(ReleaseVersion)
+	return regexp.MustCompile(`(?m)^## (v` + v + ` - \d{4}-\d{2}-\d{2}|Unreleased \(v` + v + `\))$`)
+}
+
 func TestChangelogHasRelease(t *testing.T) {
 	body := readRepoFile(t, "CHANGELOG.md")
-	requireContains(t, "CHANGELOG.md", body, "## v"+ReleaseVersion)
+	if !changelogHeadingRE().MatchString(body) {
+		t.Errorf("CHANGELOG.md needs heading %q or %q", "## v"+ReleaseVersion+" - YYYY-MM-DD", "## Unreleased (v"+ReleaseVersion+")")
+	}
 	requireContains(t, "CHANGELOG.md", body, "docs/release-notes/v"+ReleaseVersion+".md")
 }
 
@@ -63,8 +73,7 @@ func TestModuleVersionDocumented(t *testing.T) {
 }
 
 func TestChangelogDated(t *testing.T) {
-	re := regexp.MustCompile(`(?m)^## v` + regexp.QuoteMeta(ReleaseVersion) + ` - \d{4}-\d{2}-\d{2}$`)
-	if !re.MatchString(readRepoFile(t, "CHANGELOG.md")) {
-		t.Errorf("CHANGELOG.md needs a heading %q with a release date", "## v"+ReleaseVersion+" - YYYY-MM-DD")
+	if !changelogHeadingRE().MatchString(readRepoFile(t, "CHANGELOG.md")) {
+		t.Errorf("CHANGELOG.md needs a dated heading or Unreleased (v%s) heading; stable dating is enforced by scripts/release-info.sh", ReleaseVersion)
 	}
 }

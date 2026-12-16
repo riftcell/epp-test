@@ -37,7 +37,8 @@ func (f *fakeController) ResetWithSeed(sd *seed.Seed) error {
 func (f *fakeController) ProfileInfo() profile.Info {
 	return profile.Info{Name: "nicat", Provenance: profile.Provenance, GuessRules: 0, Rules: 12}
 }
-func (f *fakeController) Now() time.Time { return fakeNow }
+func (f *fakeController) Metrics() []byte { return []byte("epp_mock_up 1\n") }
+func (f *fakeController) Now() time.Time  { return fakeNow }
 func (f *fakeController) AdvanceBy(s string) (time.Time, error) {
 	return fakeNow, f.rec("AdvanceBy:" + s)
 }
@@ -239,4 +240,15 @@ func TestInfo(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"profile":"nicat","provenance":"documentation-based, not OT&E-verified","guess_rules":0,"rules":12}`, rec.Body.String())
 	assert.Equal(t, http.StatusUnauthorized, do(t, h, "GET", "/info", "").Code)
+}
+
+func TestMetricsRoute(t *testing.T) {
+	h := New(&fakeController{}, Options{Token: "tok"})
+	rr := do(t, h, "GET", "/metrics", "", "Authorization", "Bearer tok")
+	assert.Equal(t, 200, rr.Code)
+	assert.Equal(t, "text/plain; version=0.0.4; charset=utf-8", rr.Header().Get("Content-Type"))
+	assert.Equal(t, "epp_mock_up 1\n", rr.Body.String())
+	assert.Equal(t, 401, do(t, h, "GET", "/metrics", "").Code)
+	assert.Equal(t, 200, do(t, h, "GET", "/healthz", "").Code)
+	assert.Equal(t, 405, do(t, h, "POST", "/metrics", "", "Authorization", "Bearer tok").Code)
 }

@@ -29,8 +29,60 @@ type proxyFlags struct {
 	Upstream, Cert, Key, CA, Record, Addr string
 	AllowNonLoopback                      bool
 	// simulator-only settings that conflict with proxy mode
-	Fixtures, Replay, Seed, Profile, FaultProfile, AdminAddr, Mode string
-	ReplayStrict, FaultFlagsSet                                    bool
+	Fixtures, Replay, Seed, Profile, ProfileFile, FaultProfile, AdminAddr, Mode string
+	ReplayStrict, FaultFlagsSet                                                 bool
+	// SimFlagsSet lists explicitly set simulator-only flags (names without dashes, simOnlyFlags order).
+	SimFlagsSet []string
+}
+
+// simOnlyFlags is the inventory of simulator-only settings that proxy mode ignores. An explicit flag is a
+// hard error with --upstream; the env var alone only logs a warning. Flag "" marks an env-only setting.
+var simOnlyFlags = []struct{ Flag, Env string }{
+	{"max-sessions", envMaxSessions},
+	{"max-objects", envMaxObjects},
+	{"max-queue", envMaxQueue},
+	{"max-check-names", envMaxCheckNames},
+	{"max-ds-records", envMaxDSRecords},
+	{"auth", envAuth},
+	{"auth-file", envAuthFile},
+	{"strict-services", envStrictServices},
+	{"state-scope", envStateScope},
+	{"clock-start", envClockStart},
+	{"clock", envClock},
+	{"rand-seed", envRandSeed},
+	{"delete-grace", envDeleteGrace},
+	{"rgp", envRGP},
+	{"rgp-redemption", envRGPRedemption},
+	{"rgp-pending-delete", envRGPPendingDelete},
+	{"rgp-pending-restore", envRGPPendingRestore},
+	{"transfer-window", envTransferWindow},
+	{"poll-piggyback", envPollPiggyback},
+	{"admin-token", envAdminToken},
+	{"mode", ""}, // only "mode stateful" lands here; stateless is rejected via proxyFlags.Mode
+	{"", envAuthUsers},
+}
+
+// simFlagsSet returns the explicitly set simulator-only flag names in simOnlyFlags order.
+func simFlagsSet(explicit map[string]bool) []string {
+	var out []string
+	for _, e := range simOnlyFlags {
+		if e.Flag != "" && explicit[e.Flag] {
+			out = append(out, e.Flag)
+		}
+	}
+	return out
+}
+
+// proxyEnvWarnings returns one warning per simulator-only env var that is set while its flag is not explicit.
+func proxyEnvWarnings(getenv func(string) string, explicit map[string]bool) []string {
+	var out []string
+	for _, e := range simOnlyFlags {
+		if e.Env == "" || explicit[e.Flag] || getenv(e.Env) == "" {
+			continue
+		}
+		out = append(out, fmt.Sprintf("%s is set but ignored in proxy mode (--upstream does not run the simulator)", e.Env))
+	}
+	return out
 }
 
 // validateProxy reports every proxy-mode problem at once (Phase 12 report-all convention); nil when Upstream is "".
@@ -61,10 +113,14 @@ func validateProxy(f proxyFlags) error {
 	conflict(f.ReplayStrict, "replay-strict")
 	conflict(f.Seed != "", "seed")
 	conflict(f.Profile != "" && f.Profile != "generic", "profile")
+	conflict(f.ProfileFile != "", "profile-file")
 	conflict(f.FaultProfile != "", "fault-profile")
 	conflict(f.FaultFlagsSet, "fault flags (--connect-delay, --login-mode, --login-fail-count, --response-delay, --disconnect-after, --malformed-frame, --fault-mismatch)")
 	conflict(f.AdminAddr != "", "admin-addr")
 	conflict(f.Mode == "stateless", "mode stateless")
+	for _, n := range f.SimFlagsSet {
+		conflict(true, n)
+	}
 	return errors.Join(errs...)
 }
 

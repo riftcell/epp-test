@@ -123,7 +123,7 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.2.0`. It defaults to `riftcell/epp-mock:v1.3.0` and returns `ErrImageTooOld` when a v1.3 option is used against an older image. See [How-To: Testcontainers](docs/how-to-testcontainers.md).
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.3.0`. It defaults to `riftcell/epp-mock:v1.4.0` and returns `ErrImageTooOld` when an option is used against an image older than the option requires. See [How-To: Testcontainers](docs/how-to-testcontainers.md).
 
 ## Test your own Go client
 
