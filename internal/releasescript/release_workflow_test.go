@@ -197,16 +197,11 @@ func TestReleaseConcurrencyDistinct(t *testing.T) {
 
 func TestReleaseSecretsScoped(t *testing.T) {
 	wf, raw := loadWorkflow(t, "release.yml")
-	// checks (the ci.yml call) may pass only the read-only pull token; see pullSecrets.
+	// checks (the ci.yml call) and verify may use only the read-only pull token; see pullSecrets.
 	text := func(name string) string {
 		s := jobText(t, raw, name)
-		if name == "checks" {
-			s = secretRef.ReplaceAllStringFunc(s, func(m string) string {
-				if pullSecrets[strings.TrimPrefix(m, "secrets.")] {
-					return ""
-				}
-				return m
-			})
+		if name == "checks" || name == "verify" {
+			s = stripPullSecrets(s)
 		}
 		return s
 	}
@@ -222,6 +217,38 @@ func TestReleaseSecretsScoped(t *testing.T) {
 	}
 	if strings.Contains(raw, "set -x") {
 		t.Error("set -x must not be used")
+	}
+}
+
+// stripPullSecrets removes references to the read-only pull token, leaving any other secret.
+func stripPullSecrets(s string) string {
+	return secretRef.ReplaceAllStringFunc(s, func(m string) string {
+		if pullSecrets[strings.TrimPrefix(m, "secrets.")] {
+			return ""
+		}
+		return m
+	})
+}
+
+// Docker Hub refuses anonymous pulls from shared runner IPs, so in every job that logs in,
+// the login must come before setup-qemu/setup-buildx (they pull binfmt and buildkit) and
+// before any docker pull or imagetools call.
+func TestReleaseLoginBeforeDockerHubPulls(t *testing.T) {
+	for _, file := range []string{"release.yml", "nightly.yml"} {
+		wf, raw := loadWorkflow(t, file)
+		for name := range wf.Jobs {
+			text := jobText(t, raw, name)
+			login := strings.Index(text, "docker/login-action")
+			for _, pull := range []string{"docker/setup-qemu-action", "docker/setup-buildx-action", "docker pull", "imagetools", "docker/build-push-action"} {
+				i := strings.Index(text, pull)
+				if i < 0 {
+					continue
+				}
+				if login < 0 || login > i {
+					t.Errorf("%s job %s: %s before docker/login-action", file, name, pull)
+				}
+			}
+		}
 	}
 }
 

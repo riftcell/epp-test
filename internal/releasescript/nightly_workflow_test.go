@@ -41,10 +41,13 @@ func TestNightlyJobChain(t *testing.T) {
 	assert.Contains(t, wf.Jobs["report"].If, "always()")
 }
 
+// Only the optional read-only pull token is allowed (anonymous pulls from runner IPs are refused).
 func TestNightlyNoSecrets(t *testing.T) {
 	_, raw := loadWorkflow(t, "nightly.yml")
-	assert.NotContains(t, raw, "secrets.")
-	assert.NotContains(t, raw, "docker/login-action")
+	for _, m := range secretRef.FindAllStringSubmatch(raw, -1) {
+		assert.True(t, pullSecrets[m[1]], "nightly.yml must not use secrets.%s", m[1])
+	}
+	assert.NotContains(t, raw, "DOCKERHUB_TOKEN }}")
 }
 
 func TestNightlyPermissions(t *testing.T) {
