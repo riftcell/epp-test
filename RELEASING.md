@@ -24,11 +24,11 @@ CI never needs registry credentials; only the `publish`, `promote` and `overview
 
 1. Create the `release` environment and restrict it to tags. Replace `<owner>/<repo>`:
 
-       gh api -X PUT repos/<owner>/<repo>/environments/release -f 'deployment_branch_policy[protected_branches]=false' -f 'deployment_branch_policy[custom_branch_policies]=true'
+       gh api -X PUT repos/<owner>/<repo>/environments/release -F 'deployment_branch_policy[protected_branches]=false' -F 'deployment_branch_policy[custom_branch_policies]=true'
        gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name='v*' -f type=tag
 
-   Do not add required reviewers: the tag push is the approval.
-2. Create a Docker Hub personal access token (a user PAT, not an organization token). The user must be an admin of the Docker Hub repository. Start with Read/Write/Delete; after the dry run in the pending live proof below, try Read & Write and record the minimum scope that works here.
+   Use `-F` (typed) so the two booleans are sent as booleans. Create the environment before setting its secrets; `gh secret set --env` fails with 404 otherwise. Do not add required reviewers: the tag push is the approval.
+2. Create a Docker Hub personal access token (a user PAT, not an organization token). The user must be an admin of the Docker Hub repository. Use scope Read, Write, Delete: it is proven to work for publish, promote and the overview write (see "Live proof" below); Read & Write alone is untested.
 3. Store the credentials as secrets of the `release` environment:
 
        gh secret set DOCKERHUB_USERNAME --env release
@@ -130,15 +130,15 @@ scripts/verify-release.sh 1.4.0-rc.1
 
 rc mode (`1.4.0-rc.1`) asserts the release is a prerelease, the module tag `testcontainers/eppmock/v0.3.0` does not exist on `origin`, and `latest` is not the rc digest; the proxy and overview checks are skipped.
 
-## Pending live proof (Phase 25)
+## Live proof (Phase 25)
 
-VERSION and `eppmock.ReleaseVersion` are 1.4.0 after the bump PR. The live proof of the pipeline (an rc run and the manual overview write) is a checklist run in Phase 25:
+The pipeline was proven live before the stable v1.4.0 tag:
 
-1. Merge the 1.4.0 version bump to `main`.
-2. `make release VERSION=1.4.0-rc.1`.
-3. Confirm in the run: image `v1.4.0-rc.1` has both platforms, `latest` is unchanged, no `testcontainers/eppmock/v0.3.0` tag was created, the GitHub prerelease exists, and the overview step reported read-back only.
-4. `gh workflow run release.yml --ref v1.4.0-rc.1 -f overview_write=true`, then confirm the overview on Docker Hub matches `docs/dockerhub.md`. Record the minimum PAT scope that worked and whether the trailing-slash endpoint form is required.
-5. Only then `make release VERSION=1.4.0`.
+- `v1.4.0-rc.1` failed in `publish` before anything was pushed: `setup-qemu` pulled from Docker Hub anonymously before the login step, and anonymous pulls from shared runner IPs are refused. Fixed by logging in first in every job (guarded by `TestReleaseLoginBeforeDockerHubPulls`). The rc.1 tag was left in place.
+- `v1.4.0-rc.2` ran fully green: image with linux/amd64 and linux/arm64, `latest` unchanged, no `testcontainers/eppmock/v0.3.0` tag, GitHub prerelease created, overview read back only. `make verify-release VERSION=1.4.0-rc.2` passed from outside GitHub.
+- The overview write was proven by manual dispatch: `gh workflow run release.yml --ref v1.4.0-rc.2 -f overview_write=true` synced the live overview to `docs/dockerhub.md`.
+- Minimum PAT scope: Read, Write, Delete (the only scope tried; Read & Write untested).
+- Trailing-slash PATCH required: not determined; the trailing-slash form `PATCH /v2/repositories/<repo>/` that the script uses works, the form without it was not tried.
 
 ## What CI does not do
 

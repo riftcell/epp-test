@@ -2,7 +2,7 @@
 
 Full notes for each release are in docs/release-notes/. Releases before v1.3.0 are described on the GitHub releases page.
 
-## Unreleased (v1.4.0)
+## v1.4.0 - 2026-12-16
 
 Release notes: [docs/release-notes/v1.4.0.md](docs/release-notes/v1.4.0.md)
 
