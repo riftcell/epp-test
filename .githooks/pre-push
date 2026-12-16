@@ -1,0 +1,4 @@
+#!/bin/sh
+# Enabled by `make hooks`. Runs the fast checks CI would otherwise catch after the push.
+# Bypass once with: git push --no-verify
+exec make -s pre-push
