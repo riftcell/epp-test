@@ -34,7 +34,7 @@ CI never needs registry credentials; only the `publish`, `promote` and `overview
        gh secret set DOCKERHUB_USERNAME --env release
        gh secret set DOCKERHUB_TOKEN --env release
 
-   Optional but recommended: a separate **Read-only** Docker Hub token as repository secrets, used by CI (and the release `checks` job) only to pull the base image and the Testcontainers ryuk image. Anonymous pulls from shared GitHub runner IPs can fail with `429 Too Many Requests`. Without these secrets CI pulls anonymously.
+   Optional but recommended: a separate **Read-only** Docker Hub token as repository secrets, used only to pull: by CI (base image, Testcontainers ryuk image), the release `checks` and `verify` jobs and the nightly test. Anonymous pulls from shared GitHub runner IPs fail with `429 Too Many Requests` or `authentication required`. Without these secrets the pulls are anonymous. Jobs that push log in with the `release` environment token before `setup-qemu`/`setup-buildx`, which also pull from Docker Hub. Anonymous public availability is checked from outside GitHub by `make verify-release`.
 
        gh secret set DOCKERHUB_PULL_USERNAME
        gh secret set DOCKERHUB_PULL_TOKEN
@@ -107,7 +107,7 @@ The write endpoint is not in Docker's published API spec (de facto `PATCH /v2/re
 
 ## Nightly job
 
-`.github/workflows/nightly.yml` runs weekly on Monday (cron `17 5 * * 1`), after each successful Release run, and on manual dispatch. A scheduled run is skipped (green) when there are no commits on `main` and no new tags in the last 7 days (`scripts/nightly-gate.sh`). It tests the newest stable tag (never an rc): it asserts `:latest` has the same digest as the tag, the manifest has amd64 and arm64, runs the version and label checks, smoke tests in both modes and the eppmock Testcontainers tests. Pulls are anonymous and no secrets are used.
+`.github/workflows/nightly.yml` runs weekly on Monday (cron `17 5 * * 1`), after each successful Release run, and on manual dispatch. A scheduled run is skipped (green) when there are no commits on `main` and no new tags in the last 7 days (`scripts/nightly-gate.sh`). It tests the newest stable tag (never an rc): it asserts `:latest` has the same digest as the tag, the manifest has amd64 and arm64, runs the version and label checks, smoke tests in both modes and the eppmock Testcontainers tests. The only secret is the optional read-only pull token.
 
 A failure opens one issue labelled `nightly-failure` (or comments on the open one); the next green run comments and closes it.
 

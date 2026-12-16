@@ -83,12 +83,14 @@ jobs:
       digest: ${{ steps.out.outputs.digest }}
     steps:
       - uses: actions/checkout@v7
-      - uses: docker/setup-qemu-action@v4
-      - uses: docker/setup-buildx-action@v4
+      # Log in first: setup-qemu and setup-buildx pull tonistiigi/binfmt and moby/buildkit from
+      # Docker Hub, and anonymous pulls from shared runner IPs are refused (429 / auth required).
       - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
       - name: Is the version tag already published?
         id: probe
         env:
@@ -123,7 +125,9 @@ jobs:
           fi
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
-  # No environment and no login: anonymous pulls prove the image is publicly available.
+  # No environment and no push credentials. Pulls use the optional read-only token, because
+  # anonymous pulls from shared runner IPs are refused; anonymous public availability is proven
+  # outside GitHub by scripts/verify-release.sh (make verify-release).
   verify:
     needs: [resolve, publish]
     runs-on: ubuntu-latest
@@ -132,8 +136,15 @@ jobs:
       IMAGE: ${{ needs.resolve.outputs.image }}
       VERSION: ${{ needs.resolve.outputs.version }}
       DIGEST: ${{ needs.publish.outputs.digest }}
+      DOCKERHUB_PULL_USERNAME: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
     steps:
       - uses: actions/checkout@v7
+      - name: Docker Hub login (pull only)
+        if: env.DOCKERHUB_PULL_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
       - uses: docker/setup-qemu-action@v4
       - name: Pull by digest
         run: docker pull "$IMAGE@$DIGEST"
@@ -180,11 +191,11 @@ jobs:
       IMAGE: ${{ needs.resolve.outputs.image }}
       DIGEST: ${{ needs.publish.outputs.digest }}
     steps:
-      - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v4
       - name: Move latest to the verified digest
         run: |
           current=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}' 2>/dev/null || true)

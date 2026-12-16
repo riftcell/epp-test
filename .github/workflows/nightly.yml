@@ -4,8 +4,9 @@
 # successful Release run and on manual dispatch. A failure opens or updates one
 # nightly-failure issue; the next green run comments and closes it (D-18).
 # schedule and workflow_run triggers only fire from the default branch, so this file is
-# first exercised after it lands on main. No repo secrets are used: Docker Hub pulls are
-# anonymous (add an optional login only if rate limits cause false failures).
+# first exercised after it lands on main. The only secrets are the optional read-only Docker Hub
+# pull token (DOCKERHUB_PULL_USERNAME / DOCKERHUB_PULL_TOKEN): anonymous pulls from shared runner
+# IPs are refused. Without them the pulls are anonymous.
 name: Nightly published-image test
 
 on:
@@ -49,11 +50,18 @@ jobs:
     timeout-minutes: 30
     env:
       TAG: ${{ needs.gate.outputs.tag }}
+      DOCKERHUB_PULL_USERNAME: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
     steps:
       # The tag's own code, so the version gate and scripts match the image under test.
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.gate.outputs.tag }}
+      - name: Docker Hub login (pull only)
+        if: env.DOCKERHUB_PULL_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_PULL_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_PULL_TOKEN }}
       - uses: docker/setup-buildx-action@v4
       - name: Image and version
         id: meta
