@@ -5,6 +5,7 @@ go 1.26.12
 require (
 	github.com/DENICeG/go-rriclient v1.26.0
 	github.com/go-viper/mapstructure/v2 v2.4.0
+	github.com/gopacket/gopacket v1.8.1
 	github.com/nbio/xml v0.0.0-20260302224236-9f64bb3b5a9e
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.11.1

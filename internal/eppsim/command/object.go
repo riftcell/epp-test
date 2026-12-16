@@ -474,6 +474,17 @@ type DomainDelete struct {
 
 func (d *DomainDelete) normalise() { trim(&d.Name) }
 
+// ContactTransfer is the contact:transfer payload for every op (RFC 5733 §3.1.3, §3.2.4); no period.
+type ContactTransfer struct {
+	ID       string           `xml:"urn:ietf:params:xml:ns:contact-1.0 id"`
+	AuthInfo *ContactAuthInfo `xml:"urn:ietf:params:xml:ns:contact-1.0 authInfo"`
+}
+
+func (c *ContactTransfer) normalise() {
+	trim(&c.ID)
+	c.AuthInfo.normalise()
+}
+
 // DomainTransfer is the domain:transfer payload for every op (RFC 5731 §3.1.3, §3.2.4).
 type DomainTransfer struct {
 	Name     string          `xml:"urn:ietf:params:xml:ns:domain-1.0 name"`

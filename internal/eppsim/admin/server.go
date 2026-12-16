@@ -39,9 +39,10 @@ type Server struct {
 	done chan struct{}
 }
 
-// Start validates the bind, listens on addr (fail fast), and serves New(c, o) in a goroutine.
-func Start(addr string, c Controller, o Options) (*Server, error) {
-	if err := ValidateBind(addr, o.Token); err != nil {
+// Listen validates the bind (ValidateBind) and binds addr, failing fast. Callers that must claim the port before
+// doing other work pair it with Serve.
+func Listen(addr, token string) (net.Listener, error) {
+	if err := ValidateBind(addr, token); err != nil {
 		return nil, err
 	}
 	var lc net.ListenConfig
@@ -49,6 +50,11 @@ func Start(addr string, c Controller, o Options) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("admin listen %q: %w", addr, err)
 	}
+	return ln, nil
+}
+
+// Serve serves New(c, o) on ln in a goroutine; the returned Server owns ln.
+func Serve(ln net.Listener, c Controller, o Options) *Server {
 	s := &Server{
 		ln:   ln,
 		srv:  &http.Server{Handler: New(c, o), ReadHeaderTimeout: 5 * time.Second},
@@ -60,7 +66,16 @@ func Start(addr string, c Controller, o Options) (*Server, error) {
 			log.Printf("admin: serve: %v", err)
 		}
 	}()
-	return s, nil
+	return s
+}
+
+// Start is Listen followed by Serve.
+func Start(addr string, c Controller, o Options) (*Server, error) {
+	ln, err := Listen(addr, o.Token)
+	if err != nil {
+		return nil, err
+	}
+	return Serve(ln, c, o), nil
 }
 
 // Addr returns the bound listen address.

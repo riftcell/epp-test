@@ -143,15 +143,21 @@ func (s *Server) domainInfoExt(sess *session, v store.DomainView) string {
 	if !s.cfg.StrictServices || sess.hasExtURI(command.NSSecDNS) {
 		b.WriteString(secDNSInfData(v))
 	}
-	if v.RGPStatus != "" && (!s.cfg.StrictServices || sess.hasExtURI(command.NSRGP)) {
-		b.WriteString(rgpInfData(v.RGPStatus))
+	if len(v.RGPStatuses) > 0 && (!s.cfg.StrictServices || sess.hasExtURI(command.NSRGP)) {
+		b.WriteString(rgpInfData(v.RGPStatuses))
 	}
 	return b.String()
 }
 
 // rgpInfData renders the RFC 3915 info extension.
-func rgpInfData(status string) string {
-	return `<rgp:infData xmlns:rgp="` + command.NSRGP + `"><rgp:rgpStatus s="` + esc(status) + `"/></rgp:infData>`
+func rgpInfData(statuses []string) string {
+	var b strings.Builder
+	b.WriteString(`<rgp:infData xmlns:rgp="` + command.NSRGP + `">`)
+	for _, s := range statuses {
+		b.WriteString(`<rgp:rgpStatus s="` + esc(s) + `"/>`)
+	}
+	b.WriteString(`</rgp:infData>`)
+	return b.String()
 }
 
 // rgpUpData renders the RFC 3915 restore-request response extension.

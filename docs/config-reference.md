@@ -41,7 +41,7 @@ The top-level key is `registrars`. Its value is a map from registrar key to `Reg
 | `cert_file` | `string` | `EPP_REGISTRARS_<NAME>_CERT_FILE` | No | `""` | Path to client TLS certificate PEM file (mutual TLS). Optional; omit if registrar does not require mTLS |
 | `key_file` | `string` | `EPP_REGISTRARS_<NAME>_KEY_FILE` | No | `""` | Path to client TLS private key PEM file. Must be set if `cert_file` is set |
 | `ca_file` | `string` | `EPP_REGISTRARS_<NAME>_CA_FILE` | No | `""` | Path to server CA certificate PEM file. Optional; if omitted, the system certificate pool is used |
-| `extensions` | `[]string` | — | No | `[]` | List of EPP service extension URIs requested on `LOGIN`. Not overridable via env var (list type); set in YAML only |
+| `extensions` | `[]string` | — | No | `[]` | List of EPP service extension URIs requested on `LOGIN`. Not overridable via env var (list type); set in YAML only. `urn:ietf:params:xml:ns:secDNS-1.1` and `urn:ietf:params:xml:ns:rgp-1.0` are opt-in: they enable the Go client's `SecDNSManager` and `RGPRestorer` operations and are sent at login only if the server greeting also advertises them (see [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#go-client-usage)) |
 
 `<NAME>` in env var names is the registrar key in uppercase (e.g., `internetx` → `INTERNETX`).
 
@@ -171,7 +171,7 @@ EPP_CONFIG_FILE=/run/secrets/epp-test.yaml \
 
 ## mock-epp-server flags and environment
 
-This section is the complete reference for `cmd/mock-epp-server`. Every flag has an environment variable except `-version`, `-san`, `-fault-profile` and the fault-injection flags (these have no env var; the fault flags are set per run or in a fault-profile YAML file). Precedence is built-in default < profile < env var < explicit flag. Flags may be written with one or two dashes (`-addr` or `--addr`). See [how-to-fault-injection.md](how-to-fault-injection.md) for fault semantics.
+This section is the complete reference for `cmd/mock-epp-server`. Every flag has an environment variable except `-version`, `-fault-profile` and the fault-injection flags (these have no env var; the fault flags are set per run or in a fault-profile YAML file). Precedence is built-in default < profile < env var < explicit flag. Flags may be written with one or two dashes (`-addr` or `--addr`). See [how-to-fault-injection.md](how-to-fault-injection.md) for fault semantics.
 
 ### Build info
 
@@ -184,7 +184,7 @@ This section is the complete reference for `cmd/mock-epp-server`. Every flag has
 | Flag | Env var | Default | Meaning |
 |------|---------|---------|---------|
 | `-addr` | `EPP_MOCK_ADDR` | `127.0.0.1:7700` | TCP listen address (host:port). The Docker image sets `EPP_MOCK_ADDR=0.0.0.0:7700`. |
-| `-san` | none | none | Comma-separated extra certificate SANs (hostnames or IPs), for example a Docker Compose service name. The server uses a generated self-signed certificate and does not require client certificates. |
+| `-san` | `EPP_MOCK_SAN` | none | Comma-separated extra certificate SANs (IPs and DNS names), for example a Docker Compose service name. The server uses a generated self-signed certificate and does not require client certificates. |
 | `-max-frame` | `EPP_MOCK_MAX_FRAME` | `1048576` | Maximum frame payload in bytes. A larger frame is logged and the connection is closed. |
 
 ### Session and auth
@@ -227,6 +227,8 @@ users:
 |------|---------|---------|---------|
 | `-profile` | `EPP_MOCK_PROFILE` | `generic` | `generic`, `nicat`, `internetx` or `eurid`. Named profiles are documentation-based, not OT&E-verified and need `-mode stateful` (exit 2 otherwise; an unknown name also exits 2). Not the same as `-fault-profile`. |
 
+| `-profile-file` | `EPP_MOCK_PROFILE_FILE` | none | Path to a user-defined profile YAML file (stateful only; exclusive with `-profile`, exit 2). Not verified against any registry. See [profile-files.md](profile-files.md). |
+
 Precedence is built-in default, then profile, then env var, then explicit flag. `nicat` sets immediate transfer (an explicit `-transfer-window` or `EPP_MOCK_TRANSFER_WINDOW` turns it off); `eurid` sets a 40-day authInfo validity. The startup log lists what the profile set. The admin listener serves `GET /info` (bearer token, like `/state`) with the profile name, provenance and rule counts. In Go use `epp.WithProfile(name)`. See [profiles/README.md](profiles/README.md).
 
 ### Registry state, fixtures, replay, record and admin
@@ -241,6 +243,15 @@ Precedence is built-in default, then profile, then env var, then explicit flag. 
 | `-rgp-redemption` | `EPP_MOCK_RGP_REDEMPTION` | `720h` | Go duration. Length of the redemptionPeriod on the virtual clock. Must be greater than 0. |
 | `-rgp-pending-delete` | `EPP_MOCK_RGP_PENDING_DELETE` | `120h` | Go duration. Length of the pendingDelete phase after the redemptionPeriod, before the purge. Must be greater than 0. |
 | `-rgp-pending-restore` | `EPP_MOCK_RGP_PENDING_RESTORE` | `168h` | Go duration. Window to send the restore report after a restore request; if it lapses the domain returns to redemptionPeriod. Must be greater than 0. |
+| `-grace` | `EPP_MOCK_GRACE` | `false` | Opt-in RFC 3915 grace statuses (`addPeriod`, `renewPeriod`, `autoRenewPeriod`, `transferPeriod`) shown as `rgp:rgpStatus` in domain info. Needs `-rgp` (startup error otherwise). Not related to `-delete-grace`. See [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#grace-periods-and-expiry-opt-in). |
+| `-add-grace` | `EPP_MOCK_ADD_GRACE` | `0` (= 5d with `-grace`) | Go duration, length of the addPeriod. `0` means the 5 day default; negative values fail startup. A delete inside the addPeriod purges at once. |
+| `-renew-grace` | `EPP_MOCK_RENEW_GRACE` | `0` (= 5d with `-grace`) | Go duration, length of the renewPeriod after an explicit renew. |
+| `-autorenew-grace` | `EPP_MOCK_AUTORENEW_GRACE` | `0` (= 45d with `-grace`) | Go duration, length of the autoRenewPeriod after an auto-renew (see `-exdate-mode`). |
+| `-transfer-grace` | `EPP_MOCK_TRANSFER_GRACE` | `0` (= 5d with `-grace`) | Go duration, length of the transferPeriod after a transfer completes. |
+| `-exdate-mode` | `EPP_MOCK_EXDATE_MODE` | `off` | `off`, `autorenew` or `expire`. What happens when the virtual clock passes a domain's exDate. `off`: nothing (v1.3). `autorenew`: exDate moves forward 12 months, an autoRenewPeriod opens (with `-grace`). `expire`: server-initiated delete (RGP redemption with `-rgp`, `pendingDelete` with `-delete-grace`, else immediate purge). Other values fail startup. |
+| `-transfer-lock` | `EPP_MOCK_TRANSFER_LOCK` | `0` (off) | Go duration. A transfer request is refused with 2304 for this long after the later of crDate and trDate. `0` disables the lock. |
+| `-contact-transfer` | `EPP_MOCK_CONTACT_TRANSFER` | `false` | Enables `contact:transfer` (request, query, approve, reject, cancel). Off: `contact:transfer` keeps answering 2101. See [how-to-contacts.md](how-to-contacts.md#contact-transfer-opt-in). |
+| `-poll-events` | `EPP_MOCK_POLL_EVENTS` | none | Comma list of server-initiated poll message classes: `purge`, `expiry`, `autorenew`, `restore`, `status`, or `all`. Empty adds no messages (queue and msgIDs identical to v1.3). See [how-to-polling.md](how-to-polling.md#server-initiated-messages-opt-in). |
 | `-max-ds-records` | `EPP_MOCK_MAX_DS_RECORDS` | `8` | Maximum secDNS DS records per domain; more get 2306. Must be at least 1. |
 | `-clock` | `EPP_MOCK_CLOCK` | `frozen` | `frozen`: the virtual clock moves only when advanced. `running`: the virtual clock follows real time from `-clock-start`, so pending transfers auto-approve without clock control. Any other value fails startup. |
 | `-transfer-window` | `EPP_MOCK_TRANSFER_WINDOW` | `15s` | Go duration. A pending domain transfer is auto-approved once the virtual clock passes request time + this window. `0` disables auto-approval. Negative or invalid values fail startup. |
@@ -251,13 +262,52 @@ Precedence is built-in default, then profile, then env var, then explicit flag. 
 | `-replay-strict` | `EPP_MOCK_REPLAY_STRICT` | false | Requires `-replay`. A command with no recorded response gets 2400 `replay: no recorded response for <command> <id>`; the session stays open. |
 | `-record` | `EPP_MOCK_RECORD` | none | Self-tap: record every exchange the mock serves to this new file (mode 0600, an existing file is refused). Login frames are never stored. |
 | `-redact` | `EPP_MOCK_REDACT` | strict | Redaction level for `-record`: `strict`, `names` or `none` (unredacted, prints a warning). |
-| `-upstream` | `EPP_MOCK_UPSTREAM` | none | Run as a recording proxy to this fixed `host:port` (verified TLS). Needs `-record`; conflicts with simulator flags (exit 2). See [how-to-record-replay.md](how-to-record-replay.md#recording-through-the-proxy). |
+| `-upstream` | `EPP_MOCK_UPSTREAM` | none | Run as a recording proxy to this fixed `host:port` (verified TLS). Needs `-record`; conflicts with simulator flags such as `--state-scope`, `--clock*`, `--admin-*`, `--transfer-window`, `--rgp*`, `--poll-piggyback`, `--rand-seed`, `--delete-grace`, `--max-*`, `--auth*`, `--strict-services` (exit 2); the same settings supplied only through `EPP_MOCK_*` env vars log a warning and are ignored. See [how-to-record-replay.md](how-to-record-replay.md#recording-through-the-proxy). |
 | `-upstream-cert` | `EPP_MOCK_UPSTREAM_CERT` | none | PEM client certificate file for upstream mutual TLS. Requires `-upstream-key`. Path and contents are never logged. |
 | `-upstream-key` | `EPP_MOCK_UPSTREAM_KEY` | none | PEM client key file for upstream mutual TLS. |
 | `-upstream-ca` | `EPP_MOCK_UPSTREAM_CA` | system roots | PEM CA bundle used to verify the upstream. |
 | `-allow-nonloopback-proxy` | `EPP_MOCK_ALLOW_NONLOOPBACK_PROXY` | false | Allow the recording proxy to listen on a non-loopback address (required in Docker). |
 | `-admin-addr` | `EPP_MOCK_ADMIN_ADDR` | none (no listener) | Opt-in HTTP admin listener, e.g. `127.0.0.1:8700`. A non-loopback address requires a token. Must differ from `-addr`. See [how-to-seed-and-reset.md](how-to-seed-and-reset.md#admin-api). |
 | `-admin-token` | `EPP_MOCK_ADMIN_TOKEN` | none | Bearer token for the admin listener. Prefer the env var: flags are visible in process lists. The token is never logged. |
+
+The admin listener also serves Prometheus metrics at `GET /metrics` (bearer token); see [observability.md](observability.md).
+
+The nine lifecycle settings (`-grace` to `-poll-events`) are opt-in: with every default the mock behaves exactly as v1.3. They apply to the stateful mode only and are ignored (with a warning) in stateless mode. Mock policy choices that RFC 3915 leaves open are listed in [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#grace-periods-and-expiry-opt-in).
+
+### eppmock typed options
+
+The Go module `testcontainers/eppmock` maps options to the settings above (source: `testcontainers/eppmock/settings.txt`). A setting given through more than one of `WithEnv`, `WithArgs` and a typed option may repeat only when the values are identical; differing values return `ErrArgConflict`.
+
+| Option | Flag | Env var | Min image |
+|---|---|---|---|
+| `WithMode` | `-mode` | `EPP_MOCK_MODE` | 1.3.0 |
+| `WithProfile` | `-profile` | `EPP_MOCK_PROFILE` | 1.3.0 |
+| `WithStateScope` | `-state-scope` | `EPP_MOCK_STATE_SCOPE` | 1.3.0 |
+| `WithClockStart` | `-clock-start` | `EPP_MOCK_CLOCK_START` | 1.3.0 |
+| `WithClock` | `-clock` | `EPP_MOCK_CLOCK` | 1.3.0 |
+| `WithSeed` | `-seed` | `EPP_MOCK_SEED` | 1.3.0 |
+| `WithFixtures` | `-fixtures` | `EPP_MOCK_FIXTURES` | 1.3.0 |
+| `WithReplay` | `-replay` | `EPP_MOCK_REPLAY` | 1.3.0 |
+| `WithReplayStrict` | `-replay-strict` | `EPP_MOCK_REPLAY_STRICT` | 1.3.0 |
+| `WithAdmin` | `-admin-addr` | `EPP_MOCK_ADMIN_ADDR` | 1.3.0 |
+| `WithAdminToken` | `-admin-token` | `EPP_MOCK_ADMIN_TOKEN` | 1.3.0 |
+| `WithSAN` | `-san` | `EPP_MOCK_SAN` | any |
+| `WithRGP` | `-rgp` | `EPP_MOCK_RGP` | 1.3.0 |
+| `WithRGP` | `-rgp-redemption` | `EPP_MOCK_RGP_REDEMPTION` | 1.3.0 |
+| `WithRGP` | `-rgp-pending-delete` | `EPP_MOCK_RGP_PENDING_DELETE` | 1.3.0 |
+| `WithRGP` | `-rgp-pending-restore` | `EPP_MOCK_RGP_PENDING_RESTORE` | 1.3.0 |
+| `WithTransferWindow` | `-transfer-window` | `EPP_MOCK_TRANSFER_WINDOW` | 1.3.0 |
+| `WithDeleteGrace` | `-delete-grace` | `EPP_MOCK_DELETE_GRACE` | 1.3.0 |
+| `WithRecord` | `-record` | `EPP_MOCK_RECORD` | 1.4.0 |
+| `WithGrace` | `-grace`, `-add-grace`, `-renew-grace`, `-autorenew-grace`, `-transfer-grace` | `EPP_MOCK_GRACE` and `EPP_MOCK_*_GRACE` | 1.4.0 |
+| `WithExdateMode` | `-exdate-mode` | `EPP_MOCK_EXDATE_MODE` | 1.4.0 |
+| `WithTransferLock` | `-transfer-lock` | `EPP_MOCK_TRANSFER_LOCK` | 1.4.0 |
+| `WithContactTransfer` | `-contact-transfer` | `EPP_MOCK_CONTACT_TRANSFER` | 1.4.0 |
+| `WithPollEvents` | `-poll-events` | `EPP_MOCK_POLL_EVENTS` | 1.4.0 |
+| `WithProfileFile`, `WithProfileFileBytes` | `-profile-file` | `EPP_MOCK_PROFILE_FILE` | 1.4.0 |
+| `WithRecord` | `-redact` | `EPP_MOCK_REDACT` | 1.4.0 |
+
+`docker build .` now builds the mock-server image (the `mock-servers` stage is last). The conformance runner image needs `docker build --target conformance .`.
 
 ### Resource limits
 
@@ -290,12 +340,14 @@ None of these flags has an env var. Command-line flags override values from the 
 | Command | Meaning |
 |---------|---------|
 | `mock-epp-server fixtures lint <file>` | Validate a fixture file. `fixtures` takes ONE YAML file, the same single file that `-fixtures` takes. Exit 0 valid, 1 errors, 2 usage. |
-| `mock-epp-server recording import [--format auto\|frames\|xml] [--redact strict\|names\|none] -o <out.yaml> <in\|->` | Convert a capture into a recording file. |
+| `mock-epp-server recording import [--format auto\|frames\|xml\|pcap] [--redact strict\|names\|none] [--port N]... -o <out.yaml> <in\|->` | Convert a capture into a recording file. |
 | `mock-epp-server recording lint <file>` | Fail on unredacted secrets or personal data in a recording. Exit 0 clean, 1 findings, 2 usage. |
 
 ### Notes
 
 Library note: the zero values of `eppsim.Config` mean a frozen clock, a transfer window of 0 (auto-approval disabled) and no piggyback. Only the CLI applies the 15s default window. Zero RGP periods mean the defaults (720h, 120h, 168h), and a zero `MaxDSRecords` means no cap in a bare `eppsim.Config` (`NewSimServer` and the CLI start from the default of 8).
+
+**Library vs CLI transfer window.** The library default is 0: `eppsim.Config.TransferWindow` and `NewSimServer` leave a transfer pending until it is approved or rejected (the `nicat` profile completes immediately). The CLI `-transfer-window` default is 15s. The constants `eppsim.DefaultTransferWindow` and `epp.DefaultTransferWindow` (15s) let library users match the CLI with `epp.WithTransferWindow(epp.DefaultTransferWindow)`. `NewSimServer` with `WithReplayStrict` fails the test when no `WithReplayFile` source is given, like the CLI.
 
 Rules:
 

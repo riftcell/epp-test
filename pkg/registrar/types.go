@@ -25,6 +25,11 @@ type DomainResult struct {
 	ExpiresAt time.Time
 	// Extensions holds registrar-specific extension data keyed by namespace URI.
 	Extensions map[string]any
+	// SecDNS holds parsed secDNS:infData; nil when the response carries none.
+	// It is never duplicated in Extensions.
+	SecDNS *SecDNSInfo
+	// RGPStatus lists rgp:rgpStatus values from rgp:infData or rgp:upData.
+	RGPStatus []string
 }
 
 // ContactResult holds the response fields for contact check and info operations.

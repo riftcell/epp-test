@@ -1,0 +1,75 @@
+# CLNT-03: RFC 3915 restore flow through the restore_domain op.
+# Needs the stateful sim with RGP enabled (epp_mock.WithRGP(true)) and the rgp-1.0 extension opted in; it is not
+# part of the scripted conformance_test.go runs. The registrant conf-reg is seeded (seedRegistrant in sim_test.go)
+# instead of created: a domain in redemptionPeriod keeps its contact linked, so a created contact could not be
+# cleaned up. DENIC/RRI reports restore_domain as unsupported.
+
+name: rgp_restore
+rfc: "RFC 3915 §4.2.5"
+matrix: [internetx, nicat, eurid]
+
+steps:
+  - name: create
+    op: create_domain
+    params:
+      name: rgp-conf.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth99"
+    expect:
+      code: 1000
+
+  - name: delete
+    op: delete_domain
+    params:
+      name: rgp-conf.example
+    expect:
+      codes: [1000, 1001]
+
+  - name: info_redemption
+    op: info_domain
+    params:
+      name: rgp-conf.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: redemptionPeriod
+
+  - name: restore_request
+    op: restore_domain
+    params:
+      name: rgp-conf.example
+      op: request
+    expect:
+      code: 1000
+
+  - name: info_pending_restore
+    op: info_domain
+    params:
+      name: rgp-conf.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: pendingRestore
+
+  - name: restore_report
+    op: restore_domain
+    params:
+      name: rgp-conf.example
+      op: report
+      pre_data: "Pre-delete registration data goes here."
+      post_data: "Post-restore registration data goes here."
+      del_time: "2026-01-15T10:00:00Z"
+      res_reason: "Registrant error."
+    expect:
+      code: 1000
+
+  - name: info_restored
+    op: info_domain
+    params:
+      name: rgp-conf.example
+    expect:
+      code: 1000
+      fields:
+        # No nameservers were given, so the restored domain is "inactive" (RFC 5731), not "ok".
+        Status.0: inactive

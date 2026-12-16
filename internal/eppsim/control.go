@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/riftcell/epp-test/internal/eppsim/metrics"
 	"github.com/riftcell/epp-test/internal/eppsim/profile"
 	"github.com/riftcell/epp-test/internal/eppsim/seed"
 	"github.com/riftcell/epp-test/internal/eppsim/store"
@@ -19,6 +20,9 @@ var (
 
 	// ErrFixtureEffectStateless is returned by NewServer when a fixture uses effect: core in stateless mode.
 	ErrFixtureEffectStateless = errors.New("fixtures with effect: core need stateful mode: the server runs with --mode stateless")
+
+	// ErrReplayStrictNoReplay is returned by NewServer when ReplayStrict is set without a Replay source.
+	ErrReplayStrictNoReplay = errors.New("eppsim: ReplayStrict requires a replay source")
 )
 
 // SeedError wraps every seed validation problem (errors.Join inside). Callers map it to HTTP 400.
@@ -85,6 +89,22 @@ func (s *Server) resetLocked() error {
 	return s.global.Reset(s.registryOptions("global"), snap) //nolint:wrapcheck // typed store error passed through
 }
 
+// settleAll applies due lifecycle events on the global and every per-registrar registry after a clock move.
+// Registry.Settle is a no-op unless a Phase 21 lifecycle option is active, so default behaviour is unchanged.
+// ScopeConnection registries are not enumerable and settle on their next command.
+func (s *Server) settleAll() {
+	s.global.Settle()
+	s.regMu.Lock()
+	regs := make([]*store.Registry, 0, len(s.byClID))
+	for _, r := range s.byClID {
+		regs = append(regs, r)
+	}
+	s.regMu.Unlock()
+	for _, r := range regs {
+		r.Settle()
+	}
+}
+
 // Now returns the current virtual time.
 func (s *Server) Now() time.Time { return s.clock.Now() }
 
@@ -97,6 +117,7 @@ func (s *Server) Advance(d time.Duration) (time.Time, error) {
 		return time.Time{}, ErrNegativeDuration
 	}
 	s.clock.Advance(d)
+	s.settleAll()
 	return s.clock.Now(), nil
 }
 
@@ -115,6 +136,7 @@ func (s *Server) AdvanceBy(spec string) (time.Time, error) {
 		return time.Time{}, ErrNegativeDuration
 	}
 	s.clock.Advance(target.Sub(now))
+	s.settleAll()
 	return s.clock.Now(), nil
 }
 
@@ -125,6 +147,7 @@ func (s *Server) SetClock(t time.Time) (time.Time, error) {
 		return time.Time{}, ErrStateless
 	}
 	s.clock.Set(t)
+	s.settleAll()
 	return s.clock.Now(), nil
 }
 
@@ -216,3 +239,39 @@ func (s *Server) ProfileInfo() profile.Info { return s.prof.Info() }
 
 // ProfileNotes lists how profile defaults were resolved at startup (applied or overridden by the user).
 func (s *Server) ProfileNotes() []string { return slices.Clone(s.profileNotes) }
+
+// Metrics renders the Prometheus exposition text. Gauges are read-only: it takes registry read locks only (no
+// settle, no cmdMu) so a scrape never changes state. Connection scope has no shared registry, so state gauges
+// are omitted there, as in stateless mode.
+func (s *Server) Metrics() []byte {
+	s.mu.Lock()
+	g := metrics.Gauges{Sessions: len(s.conns)}
+	s.mu.Unlock()
+	if !s.stateless() {
+		var regs []*store.Registry
+		switch s.cfg.StateScope {
+		case ScopeConnection:
+		case ScopeRegistrar:
+			s.regMu.Lock()
+			for _, r := range s.byClID {
+				regs = append(regs, r)
+			}
+			s.regMu.Unlock()
+			g.State = &metrics.StateGauges{}
+		default:
+			regs = append(regs, s.global)
+			g.State = &metrics.StateGauges{}
+		}
+		if g.State != nil {
+			for _, r := range regs {
+				st := r.Stats()
+				g.State.Domains += st.Domains
+				g.State.Contacts += st.Contacts
+				g.State.Hosts += st.Hosts
+				g.State.PollDepth += st.PollDepth
+			}
+			g.State.ClockUnix = s.clock.Now().Unix()
+		}
+	}
+	return s.metrics.Render(g)
+}

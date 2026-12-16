@@ -53,6 +53,7 @@ func (s *Server) serveFixture(conn net.Conn, engine *fault.FaultEngine, sess *se
 	cs, key := s.fixtureCounters(sess)
 	sel, ok := s.fixtures.Select(req, cs, key)
 	if !ok {
+		s.replayFallthrough(res)
 		return false, true
 	}
 	var sv string
@@ -66,8 +67,10 @@ func (s *Server) serveFixture(conn net.Conn, engine *fault.FaultEngine, sess *se
 	r, err := sel.Render(fixture.Env{ClTRID: res.ClTRID, SvTRID: svFn, Now: s.clock.Now(), Req: req})
 	if err != nil {
 		log.Printf("epp <- %s fixture=%s: %v (falling through to the core)", res.Name, sel.Name(), err)
+		s.replayFallthrough(res)
 		return false, true
 	}
+	s.countReplayHit(sel.Name())
 	if sel.Effect() {
 		s.runFixtureEffect(sess, res, xmlStr, sel.Name())
 	}
@@ -137,8 +140,24 @@ func (s *Server) statelessFixture(res command.Result) ([]byte, bool) {
 	if r.Delay > 0 {
 		time.Sleep(r.Delay)
 	}
+	s.countReplayHit(sel.Name())
 	log.Printf("epp <- %s fixture=%s step=%d", res.Name, sel.Name(), sel.Step()+1)
 	return resp, true
+}
+
+// countReplayHit counts a replay fixture answer; user fixtures are not counted.
+func (s *Server) countReplayHit(name string) {
+	if strings.HasPrefix(name, "replay:") {
+		s.metrics.Replay(true)
+	}
+}
+
+// replayFallthrough counts a replay miss when no fixture answered a real command and the
+// miss is not strict (strict misses are counted where the 2400 is built).
+func (s *Server) replayFallthrough(res command.Result) {
+	if s.cfg.Replay != nil && !s.replayStrict && command.IsCommandName(res.Name) {
+		s.metrics.Replay(false)
+	}
 }
 
 // replayMissID returns the primary id of res truncated to 64 runes, or "".

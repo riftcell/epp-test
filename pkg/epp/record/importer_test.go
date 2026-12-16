@@ -212,3 +212,55 @@ func TestImportAutoAndBadFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, diags)
 }
+
+func pairTestDocs() []Document {
+	cmd := func(id string) string {
+		return `<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><command><poll op="req"/><clTRID>` + id + `</clTRID></command></epp>`
+	}
+	resp := func(id string) string {
+		return `<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="1300"><msg>none</msg></result><trID><clTRID>` + id + `</clTRID><svTRID>s</svTRID></trID></response></epp>`
+	}
+	loginFail := `<epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="2200"><msg>bad</msg></result><trID><clTRID>l1</clTRID><svTRID>s</svTRID></trID></response></epp>`
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	var docs []Document
+	for i, s := range []string{helloDoc, greetingDoc, canaryLoginReq, loginFail, cmd("a"), resp("a"), resp("orphan"), cmd("b"), resp("zzz"), cmd("c")} {
+		docs = append(docs, Document{Body: []byte(s), Offset: int64(i), Time: t0.Add(time.Duration(i) * time.Second)})
+	}
+	return docs
+}
+
+func TestPairOnlyMatchesPairDocs(t *testing.T) {
+	docs := pairTestDocs()
+	items, diags := pairOnly(docs)
+	require.Len(t, items, 4)
+	assert.Equal(t, []pairKind{pairGreeting, pairLogin, pairExchange, pairExchange}, []pairKind{items[0].kind, items[1].kind, items[2].kind, items[3].kind})
+
+	var b1, b2 bytes.Buffer
+	w1 := newImportWriter(t, &b1, LevelStrict)
+	d1 := pairDocs(docs, w1)
+	w2 := newImportWriter(t, &b2, LevelStrict)
+	applyPairs(items, w2)
+	assert.Equal(t, diags, d1)
+	assert.Equal(t, w1.Stats(), w2.Stats())
+	assert.Equal(t, b1.String(), b2.String())
+}
+
+func TestPairOnlyIsPure(t *testing.T) {
+	docs := pairTestDocs()
+	items, _ := pairOnly(docs)
+	require.Len(t, items, 4)
+	assert.Equal(t, docs[4].Time, items[2].when())
+	assert.Equal(t, docs[1].Time, items[0].when())
+}
+
+func TestPairOnlyClTRIDMismatch(t *testing.T) {
+	items, diags := pairOnly(pairTestDocs())
+	var found bool
+	for _, d := range diags {
+		if strings.Contains(d.Msg, "response clTRID differs from command clTRID (command at offset 7)") {
+			found = true
+		}
+	}
+	assert.True(t, found, "%v", diags)
+	assert.Equal(t, pairExchange, items[3].kind)
+}

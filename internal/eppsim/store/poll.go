@@ -11,6 +11,7 @@ import (
 type TransferView struct {
 	Name, Status, ReID, AcID string
 	ReDate, AcDate, ExDate   time.Time
+	Contact                  bool // true: Name holds a contact id, rendered as contact:trnData; ExDate unused
 }
 
 // Message is one poll queue entry (D-19). ID and QDate are assigned by the registry.
@@ -19,6 +20,7 @@ type Message struct {
 	QDate    time.Time
 	Text     string
 	Transfer *TransferView // rendered as domain:trnData when set
+	Pan      *PanView      // rendered as domain:panData when set (purge/restore results)
 	ResData  string        // trusted raw resData XML for Enqueue (tests, Phase 12 admin); ignored when Transfer is set
 }
 
@@ -29,6 +31,10 @@ func cloneMessage(m Message) Message {
 	if m.Transfer != nil {
 		t := *m.Transfer
 		m.Transfer = &t
+	}
+	if m.Pan != nil {
+		p := *m.Pan
+		m.Pan = &p
 	}
 	return m
 }

@@ -170,3 +170,36 @@ func TestResetWithSeedValidation(t *testing.T) {
 	assert.Len(t, s.global.Snapshot().Contacts, 1)
 	assert.Equal(t, int64(0), s.svTRID.Load())
 }
+
+const ctlPDSeedYAML = ctlSeedYAML + `    statuses: [pendingDelete]
+    deleteAt: "-3d"
+`
+
+func ctlHasDomain(t *testing.T, s *Server) bool {
+	t.Helper()
+	st, err := s.State("")
+	require.NoError(t, err)
+	return len(st.Domains) > 0
+}
+
+func TestAdvanceSettleDefaultUnchanged(t *testing.T) {
+	cfg := ctlCfg(mustSeed(t, ctlPDSeedYAML))
+	cfg.DeleteGrace = 24 * time.Hour
+	s := New(cfg)
+	_, err := s.Advance(time.Hour)
+	require.NoError(t, err)
+	assert.True(t, ctlHasDomain(t, s), "default config: State shows the unapplied pendingDelete domain")
+}
+
+func TestAdvanceSettlesWhenLifecycleActive(t *testing.T) {
+	cfg := ctlCfg(mustSeed(t, ctlPDSeedYAML))
+	cfg.DeleteGrace = 24 * time.Hour
+	cfg.RGP, cfg.Grace = true, true
+	cfg.RGPRedemption = 24 * time.Hour
+	cfg.RGPPendingDelete = 24 * time.Hour
+	s := New(cfg)
+	assert.True(t, ctlHasDomain(t, s))
+	_, err := s.Advance(10 * 24 * time.Hour)
+	require.NoError(t, err)
+	assert.False(t, ctlHasDomain(t, s), "lifecycle active: due purge applied by Advance")
+}

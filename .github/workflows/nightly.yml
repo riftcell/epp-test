@@ -1,0 +1,138 @@
+# Tests the published image of the newest STABLE tag (never a release candidate). Runs weekly
+# behind an activity gate: a scheduled run with no commits on main and no new tags in the
+# last 7 days is skipped, which is intended and not a failure (D-19). It also runs after a
+# successful Release run and on manual dispatch. A failure opens or updates one
+# nightly-failure issue; the next green run comments and closes it (D-18).
+# schedule and workflow_run triggers only fire from the default branch, so this file is
+# first exercised after it lands on main. No repo secrets are used: Docker Hub pulls are
+# anonymous (add an optional login only if rate limits cause false failures).
+name: Nightly published-image test
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.gate.outputs.run || 'false' }}
+      tag: ${{ steps.gate.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Fetch all tags
+        run: git fetch --tags --force origin
+      - name: Decide
+        id: gate
+        if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+        run: scripts/nightly-gate.sh --event "${{ github.event_name }}"
+
+  test:
+    needs: [gate]
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ needs.gate.outputs.tag }}
+    steps:
+      # The tag's own code, so the version gate and scripts match the image under test.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.tag }}
+      - uses: docker/setup-buildx-action@v4
+      - name: Image and version
+        id: meta
+        run: |
+          echo "image=$(make -s print-image)" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Pull the tag
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: docker pull "$IMAGE:$TAG"
+      - name: latest points at this tag
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          a=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')
+          b=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}')
+          test "$a" = "$b" || { echo "latest ($b) differs from $TAG ($a)"; exit 1; }
+      # arm64 is checked by manifest only, no emulated run (D-17).
+      - name: Both platforms in the manifest
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: |
+          platforms=$(docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"')
+          echo "$platforms"
+          echo "$platforms" | grep -qx 'linux/amd64'
+          echo "$platforms" | grep -qx 'linux/arm64'
+      - name: Version and label
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          test "$(docker run --rm "$IMAGE:$TAG" --version)" = "mock-epp-server $VERSION"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE:$TAG")" = "$VERSION"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Smoke (stateful)
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: scripts/smoke-image.sh "$IMAGE:$TAG" stateful
+      - name: Smoke (stateless)
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+        run: scripts/smoke-image.sh "$IMAGE:$TAG" stateless
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: testcontainers/eppmock/go.mod
+      - name: Testcontainers against the published image
+        env:
+          EPPMOCK_IMAGE: ${{ steps.meta.outputs.image }}:${{ needs.gate.outputs.tag }}
+        run: make test-testcontainers
+
+  # A week skipped by the gate never reaches this job, so it cannot close an open issue.
+  report:
+    needs: [gate, test]
+    if: ${{ always() && needs.gate.outputs.run == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ needs.gate.outputs.tag }}
+      RESULT: ${{ needs.test.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open, update or close the nightly-failure issue
+        run: |
+          gh label create nightly-failure --color B60205 --description "Nightly published-image test failed" --force
+          open=$(gh issue list --label nightly-failure --state open --json number --jq '.[0].number // empty')
+          if [ "$RESULT" = failure ]; then
+            if [ -z "$open" ]; then
+              gh issue create --title "Nightly: published image test failed ($TAG)" --label nightly-failure --body "Run: $RUN_URL"
+            else
+              gh issue comment "$open" --body "Failed again: $RUN_URL"
+            fi
+          elif [ "$RESULT" = success ] && [ -n "$open" ]; then
+            gh issue comment "$open" --body "Green again: $RUN_URL"
+            gh issue close "$open"
+          fi

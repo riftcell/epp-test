@@ -1,2 +1,2 @@
-// Package record defines the EPP recording format (Phase 16), its redaction-on-write writer and the 0600 file helpers. It is a public leaf: stdlib, yaml.v3 and internal/eppsim/command only.
+// Package record defines the EPP recording format (Phase 16), its redaction-on-write writer, the 0600 file helpers and the importers for wire logs and plaintext pcap/pcapng captures (Phase 24). It is a public package whose dependencies are the stdlib, yaml.v3, internal/eppsim/command and, for pcap import only, github.com/gopacket/gopacket (pcapgo, layers, reassembly: pure Go, no cgo).
 package record

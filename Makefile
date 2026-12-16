@@ -1,12 +1,14 @@
-.PHONY: all test test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version docker-release docker-push release lint-shell mock-epp-server mock-rri-server
+.PHONY: all test test-compat test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version print-image check-overview docker-release docker-push release verify-release lint-shell mock-epp-server mock-rri-server
 
 TC_DIR := testcontainers/eppmock
 
 # Release version: the VERSION file is the single source of truth (also asserted by the eppmock module drift test).
 RELEASE_VERSION := $(shell cat VERSION)
 GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
-# Dev/CI builds are labelled <release>-dev+<sha>; releases pass VERSION=<release> explicitly.
-VERSION ?= $(RELEASE_VERSION)-dev+$(GIT_SHA)
+# Dev images claim the in-development release (the VERSION file) so eppmock options gated at that release pass.
+DEV_BASE_VERSION := $(RELEASE_VERSION)
+# Dev/CI builds are labelled <dev-base>-dev+<sha>; releases pass VERSION=<release> explicitly.
+VERSION ?= $(DEV_BASE_VERSION)-dev+$(GIT_SHA)
 IMAGE := riftcell/epp-mock
 
 all: lint vet test-unit build
@@ -44,6 +46,11 @@ test-simulator:
 test-golden:
 	go test -tags unit -count=1 -v -run 'Golden' ./internal/eppsim/
 
+# v1.3 compatibility guard (DEBT-06): stateless goldens identical to tag v1.3.0 plus stateful per-profile transcripts at zero v1.4 options.
+test-compat:
+	bash scripts/check-golden-v13.sh
+	go test -tags unit -count=1 -run 'TestV13Compat|Golden' ./internal/eppsim/
+
 # Unit tests outside the simulator packages (CI build-test; test-unit still runs everything).
 test-unit-rest:
 	go test -tags unit -race -count=1 $$(go list -tags unit ./... | grep -v -e '/internal/eppsim' -e '/pkg/mock/epp$$')
@@ -66,6 +73,8 @@ fuzz:
 	go test -tags unit -run='^$$' -fuzz='^FuzzBuild$$' -fuzztime=$(FUZZTIME) ./internal/eppsim/result
 	go test -tags unit -run='^$$' -fuzz='^FuzzRewriteIdentity$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
 	go test -tags unit -run='^$$' -fuzz='^FuzzRedact$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
+	go test -tags unit -run='^$$' -fuzz='^FuzzPcapFrames$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
+	go test -tags unit -run='^$$' -fuzz='^FuzzImportPcap$$' -fuzztime=$(FUZZTIME) ./pkg/epp/record
 
 # Run integration tests for one registrar.
 # Usage: make test-integration REGISTRAR=internetx
@@ -132,7 +141,7 @@ tidy:
 # Build the Docker image (multi-stage: golang:1.26-alpine builder → scratch runtime).
 # Produces a static conformance test binary with zero runtime dependencies (CICD-01).
 docker-build:
-	docker build -t epp-test .
+	docker build --target conformance -t epp-test .
 
 # Run the conformance suite inside the Docker image.
 # Expects no Go toolchain on the host — the binary is self-contained.
@@ -151,13 +160,21 @@ docker-selftest:
 
 # Build the standalone mock servers image (scratch, static binaries) used by the
 # Docker Compose example in docs/how-to-integration-testing.md.
-# Stamps VERSION (default <release>-dev+<sha>) into the image label and --version.
+# Stamps VERSION (default <dev-base>-dev+<sha>) into the image label and --version.
 docker-mock-servers:
 	docker build --target mock-servers --build-arg VERSION=$(VERSION) -t $(IMAGE):latest -t $(IMAGE):dev .
 
 # Print the version docker targets stamp into the image (CI reads this).
 print-version:
 	@echo $(VERSION)
+
+# Print the Docker Hub repository (single source of IMAGE for scripts and workflows).
+print-image:
+	@echo $(IMAGE)
+
+# Fail when docs/dockerhub.md has no paste marker or exceeds the Docker Hub overview size limit (REL-07). Offline.
+check-overview:
+	scripts/dockerhub-overview.sh check --repo $(IMAGE)
 
 # Build the release image locally (manual publishing, D-16). Requires VERSION=<VERSION file> on the command line.
 docker-release:
@@ -188,15 +205,19 @@ mock-rri-server:
 	go run ./cmd/mock-rri-server $(ARGS)
 
 # Lint the release script when shellcheck is installed; skipped (not an error) otherwise.
+SHELL_SCRIPTS := $(wildcard scripts/*.sh)
 lint-shell:
-	@if command -v shellcheck >/dev/null 2>&1; then shellcheck scripts/release.sh; else echo "shellcheck not installed; skipping"; fi
+	@if command -v shellcheck >/dev/null 2>&1; then shellcheck $(SHELL_SCRIPTS); else echo "shellcheck not installed; skipping"; fi
 
-# Publish a release from main: tag, image, module tag, GitHub release (see RELEASING.md).
-# Preview with: make release VERSION=X.Y.Z ARGS=--dry-run
+# Release from main: preflight, push the tag, follow the release.yml run. ARGS=--local runs the full local publish instead (see RELEASING.md). Preview: make release VERSION=X.Y.Z ARGS=--dry-run
 release:
-	@test "$(origin VERSION)" = "command line" || { echo "usage: make release VERSION=$(RELEASE_VERSION) [ARGS=--dry-run]"; exit 1; }
-	@test "$(VERSION)" = "$(RELEASE_VERSION)" || { echo "VERSION=$(VERSION) does not match the VERSION file ($(RELEASE_VERSION))"; exit 1; }
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make release VERSION=$(RELEASE_VERSION) [ARGS=\"--dry-run --local --yes\"]"; exit 1; }
 	scripts/release.sh $(ARGS) $(VERSION)
+
+# External check of a published release from a clean environment (REL-11). Run from a checkout of the released tag: make verify-release VERSION=1.4.0 [ARGS="--skip-overview"]
+verify-release:
+	@test "$(origin VERSION)" = "command line" || { echo "usage: make verify-release VERSION=$(RELEASE_VERSION) [ARGS=\"--skip-overview\"]"; exit 1; }
+	scripts/verify-release.sh $(ARGS) $(VERSION)
 
 # Remove generated binaries.
 clean:

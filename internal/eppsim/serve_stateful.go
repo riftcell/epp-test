@@ -109,7 +109,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 	}
 	// 2. hello is allowed in every state.
 	if res.Name == "hello" {
-		if _, ok := preOp(engine, "", xmlStr); !ok {
+		if _, ok := s.preOp(engine, "", xmlStr); !ok {
 			return false
 		}
 		log.Printf("epp <- hello")
@@ -131,7 +131,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 		return false
 	}
 	// 5. Fault engine: delay and disconnect apply to rejected commands too.
-	opAction, ok := preOp(engine, res.Name, xmlStr)
+	opAction, ok := s.preOp(engine, res.Name, xmlStr)
 	if !ok {
 		return false
 	}
@@ -195,6 +195,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 	}
 	// 13. Mismatch fault. Poll never honoured mismatch (it was dispatched before this step until Phase 14), and still does not.
 	if opAction == fault.ActionMismatch && res.Name != "poll" {
+		s.metrics.Fault("mismatch")
 		log.Printf("epp <- %s (mismatch)", res.Name)
 		now := s.clock.Now()
 		switch res.Name {
@@ -213,6 +214,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 			return keep
 		}
 		if s.replayStrict && command.IsCommandName(res.Name) {
+			s.metrics.Replay(false)
 			return s.writeOpResponse(conn, engine, s.buildSessionResult(sess, result.Spec{
 				Code: result.CodeCommandFailed, Msg: s.logReplayMiss(res), ClTRID: res.ClTRID,
 			}))
@@ -242,14 +244,22 @@ func (s *Server) statefulLogin(conn net.Conn, engine *fault.FaultEngine, sess *s
 	if sess.loggedIn() {
 		return fail(result.CodeUseError, "login", "already logged in; send logout first")
 	}
+	faultFail := fail
+	fail = func(code result.Code, value, reason string) bool {
+		s.metrics.Login(false)
+		return faultFail(code, value, reason)
+	}
 	action, _ := engine.OnLoginAttempt(conn) //nolint:errcheck // OnLoginAttempt never returns a non-nil error; conn parameter is unused in current impl
 	switch action {
 	case fault.ActionHang:
+		s.metrics.Fault("login_hang")
 		return true
 	case fault.ActionDisconnect:
+		s.metrics.Fault("login_disconnect")
 		return false
 	case fault.ActionDeny:
-		return fail(result.CodeAuthenticationError, "login", "login refused by fault profile (login-mode)")
+		s.metrics.Fault("login_deny")
+		return faultFail(result.CodeAuthenticationError, "login", "login refused by fault profile (login-mode)")
 	default: // ActionAllow: evaluate for real (D-07)
 	}
 	l := res.Login
@@ -294,6 +304,7 @@ func (s *Server) statefulLogin(conn net.Conn, engine *fault.FaultEngine, sess *s
 	sess.reg = s.registryFor(l.ClID)
 	sess.gen = s.gen.Load()
 	log.Printf("epp <- login clID=%s", l.ClID)
+	s.metrics.Login(true)
 	return s.writeDirect(conn, s.buildResult(result.Spec{Code: result.CodeSuccess, ClTRID: res.ClTRID}))
 }
 

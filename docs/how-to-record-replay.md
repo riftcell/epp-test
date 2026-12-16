@@ -69,7 +69,7 @@ Data classes become: passwords and authInfo `REDACTED-N`, emails `userN@example.
 ## Importing a client wire log
 
 ```
-mock-epp-server recording import [--format auto|frames|xml] [--redact strict|names|none] [--strip-prefix REGEXP] [--force] -o <out.yaml> <in|->
+mock-epp-server recording import [--format auto|frames|xml|pcap] [--redact strict|names|none] [--strip-prefix REGEXP] [--port N]... [--force] -o <out.yaml> <in|->
 ```
 
 - `frames` is raw RFC 5734 framing (4-byte length header, then XML).
@@ -80,6 +80,35 @@ mock-epp-server recording import [--format auto|frames|xml] [--redact strict|nam
 - `-` reads standard input. An existing output file is refused unless `--force` is given. The file is written with mode 0600.
 
 On success one summary line is printed, for example `imported 12 exchanges, dropped 1 login, skipped 0 (unpaired/garbled), 0 redaction failures`.
+
+## Importing a pcap capture
+
+```sh
+mock-epp-server recording import --format pcap -o out.yaml capture.pcap
+tcpdump -s 0 -w - 'tcp port 700' | mock-epp-server recording import -o out.yaml -
+```
+
+The importer rebuilds the TCP streams of a plaintext capture, extracts the EPP frames and pairs requests with responses exactly as for the other imports.
+
+- Inputs: pcap (little or big endian, microsecond or nanosecond) and pcapng, including captures with several interfaces. Link types: Ethernet (including 802.1Q), Linux SLL and SLL2, loopback (Null and Loop) and raw IP. IPv4 and IPv6.
+- `--format auto` detects a capture by its magic number, so `--format pcap` is only needed to force it.
+- `--port N` keeps only TCP flows with port N on either endpoint. It is repeatable. Without it, flows are found by content, so EPP on any port is picked up.
+- All EPP flows are merged in capture-time order; each flow is paired on its own, so interleaved sessions do not mix.
+- Partial captures work: damaged frames are dropped with a `diagnostic:` line, and the exit code is 0 when at least one exchange was imported.
+- If the capture was cut by a snaplen, a note says to re-capture with `-s 0`.
+- IP fragments are skipped and reported. Gzip-compressed captures are rejected; gunzip them first.
+- TLS captures are rejected with exit 1 and a pointer to proxy mode with `--record`, which records the decrypted session.
+- Credentials are redacted exactly as for the other imports, and login frames are dropped.
+- Memory is bounded for hostile input: 256 MiB of input, 1 MiB per frame, 4096 flows and 5,000,000 packets.
+
+stderr shows one line per flow, then the usual summary line:
+
+```text
+flow 1: 10.0.0.1:50000 -> 10.0.0.2:700: imported, 12 exchanges
+imported 12 exchanges, dropped 1 login, skipped 0 (unpaired/garbled), 0 redaction failures
+```
+
+Exit codes: 0 when at least one exchange was imported, 1 when none were or on a read error, 2 on a usage error.
 
 ## Linting recordings
 
@@ -152,7 +181,7 @@ docker run --rm -p 127.0.0.1:7700:7700 -v "$PWD:/rec" \
   epp-mock --record /rec/out.yaml --allow-nonloopback-proxy
 ```
 
-`--upstream` needs `--record` and cannot be combined with `--fixtures`, `--replay`, `--replay-strict`, `--seed`, a non-generic `--profile`, `--fault-profile` or fault flags, `--admin-addr` or `--mode stateless`; all conflicts are listed at once and the exit code is 2. See the [proxy trust model](../SECURITY.md#recording-proxy-trust-model).
+`--upstream` needs `--record` and cannot be combined with `--fixtures`, `--replay`, `--replay-strict`, `--seed`, a non-generic `--profile`, `--fault-profile` or fault flags, `--admin-addr`, `--mode` (stateful or stateless) or any other simulator-only flag (`--state-scope`, `--clock*`, `--admin-token`, `--transfer-window`, `--rgp*`, `--poll-piggyback`, `--rand-seed`, `--delete-grace`, `--max-*`, `--auth*`, `--strict-services`); settings supplied only through `EPP_MOCK_*` env vars log a warning and are ignored. All conflicts are listed at once and the exit code is 2. See the [proxy trust model](../SECURITY.md#recording-proxy-trust-model).
 
 ## Replaying
 
@@ -194,7 +223,7 @@ Current defaults (research assumptions, not yet user-confirmed):
 - A-06: unmodelled third-party extension elements are fail-closed `REDACTED`.
 - A-07: greeting and hello are not stored, only `ext_uris`.
 
-Other limits: legacy (unclassifiable) frames are never matched by strict mode. pcap import is deferred.
+Other limits: legacy (unclassifiable) frames are never matched by strict mode. TLS decryption in pcap import is out of scope; the importer needs plaintext EPP.
 
 ## From Go tests (Testcontainers)
 

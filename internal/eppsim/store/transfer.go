@@ -12,6 +12,7 @@ const (
 	TrServerApproved  = "serverApproved"
 	TrClientRejected  = "clientRejected"
 	TrClientCancelled = "clientCancelled"
+	TrServerCancelled = "serverCancelled"
 )
 
 // TransferRecord is the pending or most recent transfer of a domain (D-13). Records are replaced, never mutated.
@@ -39,6 +40,41 @@ type DomainTransferReq struct {
 	Period, PeriodUnit string // as sent; "" = 1 year (D-09)
 }
 
+// transferParties reports whether clID is the losing sponsor (approve/reject) and/or the requester (cancel) of rec.
+// Shared by domain and contact transfers.
+func transferParties(rec *TransferRecord, clID string) (isSponsor, isRequester bool) {
+	return clID == rec.AcID, clID == rec.ReID
+}
+
+// transferStatusText maps a closing trStatus to its poll message text (D-19).
+func transferStatusText(status string) string {
+	switch status {
+	case TrClientApproved:
+		return MsgTransferApproved
+	case TrServerApproved:
+		return MsgTransferAutoApproved
+	case TrClientRejected:
+		return MsgTransferRejected
+	case TrClientCancelled, TrServerCancelled:
+		return MsgTransferCancelled
+	}
+	return MsgTransferRequested
+}
+
+// newTransferRecord builds a pending record. The deadline (AcDate) is at+window, or at when window is 0.
+func newTransferRecord(reID, acID string, at time.Time, window time.Duration, exDate time.Time) *TransferRecord {
+	acDate := at
+	if window > 0 {
+		acDate = at.Add(window)
+	}
+	return &TransferRecord{Status: TrPending, ReID: reID, AcID: acID, ReDate: at, AcDate: acDate, ExDate: exDate}
+}
+
+// transferDeadline is when a pending record auto-approves (ReDate + transfer window).
+func (r *Registry) transferDeadline(rec *TransferRecord) time.Time {
+	return rec.ReDate.Add(r.transferWindow)
+}
+
 func transferView(d *Domain) TransferView {
 	t := d.Transfer
 	return TransferView{
@@ -50,6 +86,9 @@ func transferView(d *Domain) TransferView {
 // notifyTransferLocked enqueues a trnData message to the losing sponsor, then the requester. Caller holds r.mu.
 func (r *Registry) notifyTransferLocked(d *Domain, text string, at time.Time) {
 	v := transferView(d)
+	if r.hasPollTemplate("domain_transfer") {
+		text = r.pollText("domain_transfer", text, map[string]string{"name": d.Name, "date": ymd(at), "registrar": d.Transfer.ReID, "status": string(d.Transfer.Status)})
+	}
 	r.enqueueLocked(d.Transfer.AcID, Message{QDate: at, Text: text, Transfer: &v}, at)
 	r.enqueueLocked(d.Transfer.ReID, Message{QDate: at, Text: text, Transfer: &v}, at)
 }
@@ -106,6 +145,9 @@ func (r *Registry) TransferRequest(clID string, in DomainTransferReq) (TransferV
 	if err := checkProhibited(d.Statuses, OpTransfer, nil); err != nil {
 		return TransferView{}, err
 	}
+	if r.transferLock > 0 && now.Before(maxTime(d.CrDate, d.TrDate).Add(r.transferLock)) {
+		return TransferView{}, errf(KindProhibited, n, "domain is within "+daysText(r.transferLock)+" of registration/transfer")
+	}
 	months, err := periodToMonths(in.Period, in.PeriodUnit)
 	if err != nil {
 		return TransferView{}, err
@@ -117,11 +159,8 @@ func (r *Registry) TransferRequest(clID string, in DomainTransferReq) (TransferV
 	nd := cloneDomain(d)
 	nd.Statuses = append(nd.Statuses, "pendingTransfer")
 	slices.Sort(nd.Statuses)
-	acDate := now
-	if r.transferWindow > 0 {
-		acDate = now.Add(r.transferWindow)
-	}
-	nd.Transfer = &TransferRecord{Status: TrPending, ReID: clID, AcID: d.ClID, ReDate: now, AcDate: acDate, Months: months, ExDate: newEx}
+	nd.Transfer = newTransferRecord(clID, d.ClID, now, r.transferWindow, newEx)
+	nd.Transfer.Months = months
 	r.unlinkDomain(d)
 	r.domains[nd.Name] = nd
 	r.linkDomain(nd)
@@ -144,7 +183,7 @@ func (r *Registry) TransferApprove(clID, name string) (TransferView, error) {
 	if err != nil {
 		return TransferView{}, err
 	}
-	if clID != d.Transfer.AcID {
+	if isSponsor, _ := transferParties(d.Transfer, clID); !isSponsor {
 		return TransferView{}, errf(KindNotSponsor, d.Name, "only the sponsoring registrar may approve or reject a transfer")
 	}
 	return r.completeTransferLocked(d, TrClientApproved, now, MsgTransferApproved), nil
@@ -160,7 +199,7 @@ func (r *Registry) TransferReject(clID, name string) (TransferView, error) {
 	if err != nil {
 		return TransferView{}, err
 	}
-	if clID != d.Transfer.AcID {
+	if isSponsor, _ := transferParties(d.Transfer, clID); !isSponsor {
 		return TransferView{}, errf(KindNotSponsor, d.Name, "only the sponsoring registrar may approve or reject a transfer")
 	}
 	return r.closeTransferLocked(d, TrClientRejected, now, MsgTransferRejected), nil
@@ -176,7 +215,7 @@ func (r *Registry) TransferCancel(clID, name string) (TransferView, error) {
 	if err != nil {
 		return TransferView{}, err
 	}
-	if clID != d.Transfer.ReID {
+	if _, isRequester := transferParties(d.Transfer, clID); !isRequester {
 		return TransferView{}, errf(KindNotSponsor, d.Name, "only the requesting registrar may cancel a transfer")
 	}
 	return r.closeTransferLocked(d, TrClientCancelled, now, MsgTransferCancelled), nil
@@ -199,7 +238,7 @@ func (r *Registry) TransferQuery(clID, name string) (TransferView, error) {
 	if d.Transfer == nil {
 		return TransferView{}, errf(KindNotPending, n, "domain has no transfer record")
 	}
-	if clID != d.Transfer.ReID && clID != d.Transfer.AcID {
+	if isSponsor, isRequester := transferParties(d.Transfer, clID); !isSponsor && !isRequester {
 		return TransferView{}, errf(KindNotSponsor, n, "only the parties to the transfer may query it")
 	}
 	return transferView(d), nil
@@ -217,6 +256,7 @@ func (r *Registry) completeTransferLocked(d *Domain, status string, at time.Time
 	nd.Statuses = slices.DeleteFunc(nd.Statuses, func(s string) bool { return s == "pendingTransfer" })
 	rec.Status, rec.AcDate, rec.ExDate = status, at, nd.ExDate
 	nd.Transfer = &rec
+	r.openGrace(nd, RGPTransferPeriod, at)
 	for _, hn := range r.subordinateHosts(d.Name) {
 		r.hosts[hn].ClID = rec.ReID
 	}
@@ -243,19 +283,26 @@ func (r *Registry) closeTransferLocked(d *Domain, status string, at time.Time, t
 	return transferView(nd)
 }
 
-// scheduleNextTransfer recomputes r.nextTransfer from all pending transfers. Caller holds r.mu.
+// scheduleNextTransfer recomputes r.nextTransfer from all pending domain and contact transfers. Caller holds r.mu.
 func (r *Registry) scheduleNextTransfer() {
 	r.nextTransfer = time.Time{}
 	if r.transferWindow <= 0 {
 		return
 	}
-	for _, d := range r.domains {
-		if d.Transfer == nil || d.Transfer.Status != TrPending {
-			continue
-		}
-		at := d.Transfer.ReDate.Add(r.transferWindow)
+	note := func(at time.Time) {
 		if r.nextTransfer.IsZero() || at.Before(r.nextTransfer) {
 			r.nextTransfer = at
+		}
+	}
+	for _, d := range r.domains {
+		if d.Transfer != nil && d.Transfer.Status == TrPending {
+			note(r.transferDeadline(d.Transfer))
+		}
+	}
+	// Pending contact transfers share the marker so expireLocked wakes for them.
+	for _, c := range r.contacts {
+		if c.Transfer != nil && c.Transfer.Status == TrPending {
+			note(r.transferDeadline(c.Transfer))
 		}
 	}
 }

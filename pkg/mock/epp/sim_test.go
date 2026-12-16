@@ -453,3 +453,18 @@ func TestSimServerStrictServices(t *testing.T) {
 	r := c.loginAs("u", domainSvc+`<svcExtension><extURI>urn:example:not-offered-1.0</extURI></svcExtension>`)
 	assert.Contains(t, r, `code="2307"`)
 }
+
+func TestNewSimServerReplayStrictNoReplay(t *testing.T) {
+	ft := &failT{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		epp.NewSimServer(ft, epp.WithReplayStrict())
+	}()
+	<-done
+	assert.Contains(t, ft.msg, "replay")
+}
+
+func TestPublicDefaultTransferWindow(t *testing.T) {
+	assert.Equal(t, 15*time.Second, epp.DefaultTransferWindow)
+}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
@@ -30,18 +32,42 @@ type options struct {
 	san            []string
 	startupTimeout time.Duration
 
-	mode          Mode
-	profile       string
-	seedPath      string
-	fixturesPath  string
-	replayPath    string
-	replayStrict  bool
-	clockStart    time.Time
-	clockStartSet bool
-	stateScope    StateScope
+	mode             Mode
+	profile          string
+	seedPath         string
+	profileFilePath  string
+	profileFileBytes []byte
+	fixturesPath     string
+	replayPath       string
+	seedBytes        []byte
+	fixturesBytes    []byte
+	replayBytes      []byte
+	replayStrict     bool
+	clockStart       time.Time
+	clockStartSet    bool
+	stateScope       StateScope
+	rgp              bool
+	rgpPeriods       RGPPeriods
+	clock            ClockMode
+
+	grace           bool
+	gracePeriods    GracePeriods
+	exdateMode      ExdateMode
+	transferLock    time.Duration
+	transferLockSet bool
+	contactTransfer bool
+	pollEvents      []PollEvent
+
+	transferWindow, deleteGrace       time.Duration
+	transferWindowSet, deleteGraceSet bool
+
+	record bool
+	redact RedactLevel
+
 	admin         bool
 	adminToken    string
 	adminTokenSet bool
+	env           map[string]string
 	requires      []string
 }
 
@@ -74,6 +100,19 @@ type EPPContainer struct {
 	*testcontainers.DockerContainer
 	admin      bool
 	adminToken string
+
+	// image and imageLabel record the image reference and its version label at start, for call-time gates (Metrics); labelKnown is false when the label could not be read.
+	image      string
+	imageLabel string
+	labelKnown bool
+
+	record   bool
+	recMu    sync.Mutex
+	recCache []byte
+	stopped  atomic.Bool
+
+	// adminAddrOverride bypasses PortEndpoint (unit tests only).
+	adminAddrOverride string
 }
 
 // RRIContainer is a running RRI mock server container.
@@ -99,12 +138,8 @@ func RunEPP(ctx context.Context, opts ...Option) (*EPPContainer, error) {
 	if err := o.checkConflicts(); err != nil {
 		return nil, err
 	}
-	if o.admin && !o.adminTokenSet {
-		tok, err := newToken()
-		if err != nil {
-			return nil, err
-		}
-		o.adminToken = tok
+	if err := o.resolveAdminToken(); err != nil {
+		return nil, err
 	}
 
 	ports := []string{EPPPort}
@@ -114,14 +149,20 @@ func RunEPP(ctx context.Context, opts ...Option) (*EPPContainer, error) {
 	}
 	if o.admin {
 		ports = append(ports, AdminPort)
-		extra = append(extra, testcontainers.WithEnv(map[string]string{adminTokenEnv: o.adminToken}))
+	}
+	if env := o.mergedEnv(); len(env) > 0 {
+		extra = append(extra, testcontainers.WithEnv(env))
 	}
 
 	ctr, err := run(ctx, o, ports, "mock-epp-server listening on", extra...)
 	if err != nil {
 		return nil, fmt.Errorf("eppmock: run epp container: %w", err)
 	}
-	return &EPPContainer{DockerContainer: ctr, admin: o.admin, adminToken: o.adminToken}, nil
+	c := &EPPContainer{DockerContainer: ctr, admin: o.admin, adminToken: o.adminToken, record: o.record, image: o.image}
+	if info, ierr := ctr.Inspect(ctx); ierr == nil && info.Config != nil {
+		c.imageLabel, c.labelKnown = info.Config.Labels[VersionLabel], true
+	}
+	return c, nil
 }
 
 // RunRRI starts the DENIC RRI mock server (plain TCP, any credentials accepted).
@@ -134,10 +175,14 @@ func RunRRI(ctx context.Context, opts ...Option) (*RRIContainer, error) {
 		return nil, fmt.Errorf("%w: %s", ErrEPPOnly, name)
 	}
 
-	ctr, err := run(ctx, o, []string{RRIPort}, "mock-rri-server listening on",
+	rriExtra := []testcontainers.ContainerCustomizer{
 		testcontainers.WithEntrypoint(rriEntrypoint),
 		testcontainers.WithCmd(o.args...),
-	)
+	}
+	if len(o.env) > 0 {
+		rriExtra = append(rriExtra, testcontainers.WithEnv(o.env))
+	}
+	ctr, err := run(ctx, o, []string{RRIPort}, "mock-rri-server listening on", rriExtra...)
 	if err != nil {
 		return nil, fmt.Errorf("eppmock: run rri container: %w", err)
 	}

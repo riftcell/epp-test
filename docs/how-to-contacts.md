@@ -108,6 +108,17 @@ EPP registrars reject `DeleteContact` when the contact is still linked to a doma
 
 **`delete_contact`** — Assert `code: 1000`. Attempting to delete a contact that still has active domain associations returns EPP code `2305` (object association prohibits operation).
 
+## Contact transfer (opt-in)
+
+Contact transfer (RFC 5733) is off by default and `contact:transfer` answers 2101. Start the mock with `--contact-transfer` (`EPP_MOCK_CONTACT_TRANSFER`, eppmock `WithContactTransfer()`, `epp.WithContactTransfer()`) to enable it.
+
+- Operations: `request`, `query`, `approve`, `reject`, `cancel`. A request needs the contact's authInfo from the requesting registrar; a missing authInfo gives 2003 and a wrong one 2202.
+- Other codes: 2303 unknown contact, 2106 a transfer to the sponsor itself, 2300 already pending, 2304 prohibited by a status such as `clientTransferProhibited`, 2201 wrong party for approve/reject/cancel, 2301 nothing pending.
+- A response carries `contact:trnData` (`name` is the contact ID, plus `trStatus`, `reID`, `reDate`, `acID`, `acDate`). The same element is the body of the poll messages ("Transfer requested.", "Transfer approved." and so on).
+- A pending transfer auto-approves once the transfer window passes (`--transfer-window`); `nicat`-style immediate transfer applies to domains only.
+- Completion changes `clID`, sets `contact:trDate` (shown in contact info) and resets authInfo. It does not change `upDate` and does not cascade to domains that reference the contact; there is no transfer lock for contacts.
+- `host:transfer` always answers 2101, with or without the flag.
+
 ## Running the Scenario
 
 ```sh

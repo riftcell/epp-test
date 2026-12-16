@@ -18,6 +18,7 @@
 //	-strict-services   EPP_MOCK_STRICT_SERVICES   reject undeclared services (true|false)
 //	-version           (no env)                   print "mock-epp-server <version>" and exit (set at build time with -ldflags -X main.version)
 //	-profile           EPP_MOCK_PROFILE           registry profile: generic (default), nicat, internetx, eurid
+//	-profile-file      EPP_MOCK_PROFILE_FILE      user registry profile YAML file (exclusive with -profile; stateful only)
 //
 // Registry state (flag, overriding the environment variable, overriding the default):
 //
@@ -30,6 +31,15 @@
 //	-rgp-redemption    EPP_MOCK_RGP_REDEMPTION    redemptionPeriod length (default 720h)
 //	-rgp-pending-delete EPP_MOCK_RGP_PENDING_DELETE pendingDelete length after redemption (default 120h)
 //	-rgp-pending-restore EPP_MOCK_RGP_PENDING_RESTORE window for the restore report (default 168h)
+//	-grace             EPP_MOCK_GRACE             RFC 3915 grace statuses; needs -rgp (default off)
+//	-add-grace         EPP_MOCK_ADD_GRACE         addPeriod length with -grace (default 0 = 5d)
+//	-renew-grace       EPP_MOCK_RENEW_GRACE       renewPeriod length with -grace (default 0 = 5d)
+//	-autorenew-grace   EPP_MOCK_AUTORENEW_GRACE   autoRenewPeriod length with -grace (default 0 = 45d)
+//	-transfer-grace    EPP_MOCK_TRANSFER_GRACE    transferPeriod length with -grace (default 0 = 5d)
+//	-exdate-mode       EPP_MOCK_EXDATE_MODE       off (default), autorenew or expire at exDate
+//	-transfer-lock     EPP_MOCK_TRANSFER_LOCK     reject transfers this long after create/transfer (default 0 = off)
+//	-contact-transfer  EPP_MOCK_CONTACT_TRANSFER  enable contact transfer commands (default off)
+//	-poll-events       EPP_MOCK_POLL_EVENTS       server-initiated poll classes: purge,expiry,autorenew,restore,status or all
 //	-transfer-window   EPP_MOCK_TRANSFER_WINDOW   auto-approve pending transfers after this long (default 15s, 0 disables)
 //	-poll-piggyback    EPP_MOCK_POLL_PIGGYBACK    add msgQ to every logged-in response (true|false)
 //	-seed              EPP_MOCK_SEED              YAML seed file loaded at startup and restored by reset
@@ -40,6 +50,7 @@
 //	-redact            EPP_MOCK_REDACT            redaction level for -record: strict (default), names or none
 //	-admin-addr        EPP_MOCK_ADMIN_ADDR        opt-in HTTP admin listener (default: none)
 //	-admin-token       EPP_MOCK_ADMIN_TOKEN       bearer token for the admin listener (required off loopback)
+//	-san               EPP_MOCK_SAN               comma-separated extra certificate SANs (IPs and DNS names)
 //
 // Named registry profiles are modelled on public registry documentation: documentation-based,
 // not OT&E-verified. They need -mode stateful (exit 2 otherwise). -profile (registry behaviour)
@@ -131,9 +142,6 @@ func wantsVersion(args []string) bool {
 	return false
 }
 
-// defaultTransferWindow is the CLI default auto-approval window (D-03).
-const defaultTransferWindow = 15 * time.Second
-
 const (
 	envAddr      = "EPP_MOCK_ADDR"
 	fallbackAddr = "127.0.0.1:7700"
@@ -166,8 +174,10 @@ const (
 	envSeed           = "EPP_MOCK_SEED"
 	envFixtures       = "EPP_MOCK_FIXTURES"
 	envProfile        = "EPP_MOCK_PROFILE"
+	envProfileFile    = "EPP_MOCK_PROFILE_FILE"
 	envAdminAddr      = "EPP_MOCK_ADMIN_ADDR"
 	envAdminToken     = "EPP_MOCK_ADMIN_TOKEN" //nolint:gosec // env var name, not a credential
+	envSAN            = "EPP_MOCK_SAN"
 )
 
 // envString returns the trimmed value of key, or fallback when unset or blank.
@@ -254,17 +264,45 @@ func parseRandSeed(v string) (seed uint64, explicit bool, err error) {
 
 // transferWindowExplicit reports whether the transfer window was set by flag or env,
 // so a profile default does not override it.
-func transferWindowExplicit() bool {
+func transferWindowExplicit(explicit map[string]bool) bool {
 	if strings.TrimSpace(os.Getenv(envTransferWindow)) != "" {
 		return true
 	}
-	set := false
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "transfer-window" {
-			set = true
-		}
-	})
+	return explicit["transfer-window"]
+}
+
+// settingExplicit reports whether a lifecycle setting was set by flag or env, so a profile default never overrides it.
+func settingExplicit(given map[string]bool, flagName, envName string) bool {
+	return given[flagName] || strings.TrimSpace(os.Getenv(envName)) != ""
+}
+
+// explicitSettings fills eppsim.ExplicitSettings from the command line and environment.
+func explicitSettings(given map[string]bool) eppsim.ExplicitSettings {
+	return eppsim.ExplicitSettings{
+		Grace:           settingExplicit(given, "grace", envGrace),
+		AddGrace:        settingExplicit(given, "add-grace", envAddGrace),
+		RenewGrace:      settingExplicit(given, "renew-grace", envRenewGrace),
+		AutoRenewGrace:  settingExplicit(given, "autorenew-grace", envAutoRenewGrace),
+		TransferGrace:   settingExplicit(given, "transfer-grace", envTransferGrace),
+		ExDateMode:      settingExplicit(given, "exdate-mode", envExdateMode),
+		TransferLock:    settingExplicit(given, "transfer-lock", envTransferLock),
+		ContactTransfer: settingExplicit(given, "contact-transfer", envContactTransfer),
+		RGP:             settingExplicit(given, "rgp", envRGP),
+		DeleteGrace:     settingExplicit(given, "delete-grace", envDeleteGrace),
+	}
+}
+
+// explicitFlags returns the names of the flags set on fs's command line (flag.Visit
+// semantics: defaults are not included).
+func explicitFlags(fs *flag.FlagSet) map[string]bool {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	return set
+}
+
+// userProfileBanner is the startup log line payload for a --profile-file profile; it never includes file contents.
+func userProfileBanner(i profile.Info, path string) string {
+	return fmt.Sprintf("profile=%s (user-defined, not verified; base=%s; file=%s)", i.Name, i.Base, path)
 }
 
 // profileBanner is the registry-profile startup log line payload.
@@ -336,6 +374,7 @@ func defaultListenAddr(envKey, fallback string) string {
 // visits flags with default values, which would incorrectly override YAML settings
 // with empty strings when the flag was not set (RESEARCH.md Pitfall 3).
 func loadFaultProfile(
+	explicit map[string]bool,
 	profilePath,
 	connectDelay, loginMode string,
 	loginFailCount int,
@@ -349,8 +388,8 @@ func loadFaultProfile(
 	}
 
 	// Override YAML with any CLI flags that were explicitly set.
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
+	for name := range explicit {
+		switch name {
 		case "connect-delay":
 			faultProf.ConnectDelay = connectDelay
 		case "login-mode":
@@ -366,7 +405,7 @@ func loadFaultProfile(
 		case "fault-mismatch":
 			faultProf.FaultMismatch = faultMismatch
 		}
-	})
+	}
 
 	// ParseDurations is called here (after overrides) not in LoadProfile.
 	// This is the single call that resolves all duration strings to time.Duration.
@@ -374,156 +413,296 @@ func loadFaultProfile(
 }
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "fixtures" {
-		os.Exit(runFixtures(os.Args[2:], os.Stdout, os.Stderr)) // D-15: before any flag/env parsing
-	}
-	if len(os.Args) > 1 && os.Args[1] == "recording" {
-		os.Exit(runRecording(os.Args[2:], os.Stdin, os.Stdout, os.Stderr)) // Phase 16: before any flag/env parsing
-	}
-	if wantsVersion(os.Args[1:]) {
-		fmt.Println("mock-epp-server " + version)
-		os.Exit(0)
-	}
-	envLimit, err := defaultMaxFrame(envMaxFrame, frame.DefaultMaxFrame)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	os.Exit(run(os.Args[1:]))
+}
+
+// envDefaults holds the flag defaults derived from environment variables.
+type envDefaults struct {
+	maxFrame, maxSessions, maxObjects, maxQueue, maxCheckNames, maxDSRecords int
+	idle, grace, rgpRed, rgpPD, rgpPR, window                                time.Duration
+	rgp, piggy, strict, rStrict, allowNL                                     bool
+	life                                                                     lifecycleEnv
+}
+
+// loadEnvDefaults reads and validates every environment-derived flag default.
+func loadEnvDefaults() (envDefaults, error) {
+	var (
+		e   envDefaults
+		err error
+	)
+	if e.maxFrame, err = defaultMaxFrame(envMaxFrame, frame.DefaultMaxFrame); err != nil {
+		return e, err
 	}
 	def := eppsim.DefaultLimits()
-	envIdle, err := envDuration(envIdleTimeout, def.IdleTimeout)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.idle, err = envDuration(envIdleTimeout, def.IdleTimeout); err != nil {
+		return e, err
 	}
-	envGrace, err := envDuration(envDeleteGrace, 0)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.grace, err = envDuration(envDeleteGrace, 0); err != nil {
+		return e, err
 	}
-	envRGPOn, err := envBool(envRGP, false)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.rgp, err = envBool(envRGP, false); err != nil {
+		return e, err
 	}
-	envRGPRed, err := envDuration(envRGPRedemption, eppsim.DefaultRGPRedemption)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.rgpRed, err = envDuration(envRGPRedemption, eppsim.DefaultRGPRedemption); err != nil {
+		return e, err
 	}
-	envRGPPD, err := envDuration(envRGPPendingDelete, eppsim.DefaultRGPPendingDelete)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.rgpPD, err = envDuration(envRGPPendingDelete, eppsim.DefaultRGPPendingDelete); err != nil {
+		return e, err
 	}
-	envRGPPR, err := envDuration(envRGPPendingRestore, eppsim.DefaultRGPPendingRestore)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.rgpPR, err = envDuration(envRGPPendingRestore, eppsim.DefaultRGPPendingRestore); err != nil {
+		return e, err
 	}
-	envWindow, err := envDuration(envTransferWindow, defaultTransferWindow)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.life, err = loadLifecycleEnv(); err != nil {
+		return e, err
 	}
-	envPiggy, err := envBool(envPollPiggyback, false)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.window, err = envDuration(envTransferWindow, eppsim.DefaultTransferWindow); err != nil {
+		return e, err
 	}
-	envInts := map[string]*int{
-		envMaxSessions:   new(int),
-		envMaxObjects:    new(int),
-		envMaxQueue:      new(int),
-		envMaxCheckNames: new(int),
-		envMaxDSRecords:  new(int),
+	if e.piggy, err = envBool(envPollPiggyback, false); err != nil {
+		return e, err
 	}
-	for k, fb := range map[string]int{
-		envMaxSessions:   def.MaxSessions,
-		envMaxObjects:    def.MaxObjects,
-		envMaxQueue:      def.MaxQueue,
-		envMaxCheckNames: def.MaxCheckNames,
-		envMaxDSRecords:  def.MaxDSRecords,
+	for _, it := range []struct {
+		dst *int
+		key string
+		fb  int
+	}{
+		{&e.maxSessions, envMaxSessions, def.MaxSessions},
+		{&e.maxObjects, envMaxObjects, def.MaxObjects},
+		{&e.maxQueue, envMaxQueue, def.MaxQueue},
+		{&e.maxCheckNames, envMaxCheckNames, def.MaxCheckNames},
+		{&e.maxDSRecords, envMaxDSRecords, def.MaxDSRecords},
 	} {
-		if *envInts[k], err = envInt(k, fb); err != nil {
-			log.Fatalf("mock-epp-server: %v", err)
+		if *it.dst, err = envInt(it.key, it.fb); err != nil {
+			return e, err
 		}
 	}
-	envStrict, err := envBool(envStrictServices, false)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.strict, err = envBool(envStrictServices, false); err != nil {
+		return e, err
 	}
-	envRStrict, err := envBool(envReplayStrict, false)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.rStrict, err = envBool(envReplayStrict, false); err != nil {
+		return e, err
 	}
-	addr := flag.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700")
-	faultProfile := flag.String("fault-profile", "", "path to YAML fault profile for fault injection (flags override YAML values); not the registry --profile")
-	connectDelay := flag.String("connect-delay", "", "sleep before TLS greeting (e.g. 2s, 500ms) [D-05]")
-	loginMode := flag.String("login-mode", "", "login fault: always|flap|hang|disconnect [D-03]")
-	loginFailCount := flag.Int("login-fail-count", 0, "login failures before allow in flap mode [D-03]")
-	responseDelay := flag.String("response-delay", "", "global response delay (e.g. 100ms) [D-06]")
-	disconnectAfter := flag.Int("disconnect-after", 0, "close after N operations, 0=disabled [D-04]")
-	malformedFrame := flag.String("malformed-frame", "", "length_overflow|invalid_xml|garbage [D-07]")
-	faultMismatch := flag.String("fault-mismatch", "", "op substring for mismatch response (e.g. domain:create) [D-08]")
-	maxFrame := flag.Int("max-frame", envLimit, "maximum frame payload in bytes; larger frames are logged and the connection closed; default from $EPP_MOCK_MAX_FRAME, else 1048576")
-	idleTimeout := flag.Duration("idle-timeout", envIdle, "close a connection after this long without a complete frame; 0 disables; default from $EPP_MOCK_IDLE_TIMEOUT, else 5m")
-	maxSessions := flag.Int("max-sessions", *envInts[envMaxSessions], "maximum concurrent connections; extra connections are logged and closed before the greeting; default from $EPP_MOCK_MAX_SESSIONS, else 256")
-	maxObjects := flag.Int("max-objects", *envInts[envMaxObjects], "maximum stored objects per registry (domains + contacts + hosts); more get 2400; default from $EPP_MOCK_MAX_OBJECTS, else 100000")
-	maxQueue := flag.Int("max-queue", *envInts[envMaxQueue], "maximum messages per registrar poll queue; new messages are dropped and logged when full; default from $EPP_MOCK_MAX_QUEUE, else 10000")
-	maxCheckNames := flag.Int("max-check-names", *envInts[envMaxCheckNames], "maximum names per check command; more get result 2306; default from $EPP_MOCK_MAX_CHECK_NAMES, else 100")
-	maxDSRecords := flag.Int("max-ds-records", *envInts[envMaxDSRecords], "maximum secDNS DS records per domain; more get result 2306; default from $EPP_MOCK_MAX_DS_RECORDS, else 8")
-	mode := flag.String("mode", envString(envMode, string(eppsim.ModeStateful)), "stateful|stateless; stateless restores v1.2.2 always-succeeds behaviour; default from $EPP_MOCK_MODE, else stateful")
-	authMode := flag.String("auth", envString(envAuth, "any"), "any|strict; strict accepts only configured clID/password pairs (2200 otherwise); default from $EPP_MOCK_AUTH, else any")
-	authFile := flag.String("auth-file", envString(envAuthFile, ""), "YAML file of users (users: [{id, password}]) for -auth strict; default from $EPP_MOCK_AUTH_FILE")
-	strictServices := flag.Bool("strict-services", envStrict, "reject undeclared object (2307) and extension (2103) namespaces; default from $EPP_MOCK_STRICT_SERVICES, else false")
-	stateScope := flag.String("state-scope", envString(envStateScope, string(eppsim.ScopeGlobal)), "global|registrar|connection; registry sharing across connections; default from $EPP_MOCK_STATE_SCOPE, else global")
-	clockStart := flag.String("clock-start", envString(envClockStart, ""), "RFC 3339 start of the virtual clock (frozen or running), e.g. 2026-01-15T10:00:00Z; default from $EPP_MOCK_CLOCK_START, else real time at startup")
-	randSeed := flag.String("rand-seed", envString(envRandSeed, ""), "unsigned integer seed for generated authInfo; default from $EPP_MOCK_RAND_SEED, else random (logged)")
-	deleteGrace := flag.Duration("delete-grace", envGrace, "keep deleted domains in pendingDelete for this long on the virtual clock (delete answers 1001); 0 deletes immediately; default from $EPP_MOCK_DELETE_GRACE, else 0")
-	rgp := flag.Bool("rgp", envRGPOn, "enable the RFC 3915 redemption grace period: delete answers 1001 and the domain enters redemptionPeriod, restorable with rgp:restore; wins over --delete-grace; default from $EPP_MOCK_RGP, else false")
-	rgpRedemption := flag.Duration("rgp-redemption", envRGPRed, "RGP redemptionPeriod length on the virtual clock; default from $EPP_MOCK_RGP_REDEMPTION, else 720h (30 days)")
-	rgpPendingDelete := flag.Duration("rgp-pending-delete", envRGPPD, "RGP pendingDelete length after the redemptionPeriod; default from $EPP_MOCK_RGP_PENDING_DELETE, else 120h (5 days)")
-	rgpPendingRestore := flag.Duration("rgp-pending-restore", envRGPPR, "window for the restore report after a restore request; default from $EPP_MOCK_RGP_PENDING_RESTORE, else 168h (7 days)")
-	clockMode := flag.String("clock", envString(envClock, string(eppsim.ClockFrozen)), "frozen|running; running makes the virtual clock follow real time from --clock-start; default from $EPP_MOCK_CLOCK, else frozen")
-	transferWindow := flag.Duration("transfer-window", envWindow, "auto-approve pending domain transfers after this long on the virtual clock; 0 disables; default from $EPP_MOCK_TRANSFER_WINDOW, else 15s")
-	pollPiggyback := flag.Bool("poll-piggyback", envPiggy, "add <msgQ count id/> to every logged-in response while the poll queue is non-empty; default from $EPP_MOCK_POLL_PIGGYBACK, else false")
-	seedPath := flag.String("seed", envString(envSeed, ""), "YAML seed file loaded into the registry at startup and restored by reset; default from $EPP_MOCK_SEED")
-	adminAddr := flag.String("admin-addr", envString(envAdminAddr, ""), "opt-in HTTP admin listener (host:port), e.g. 127.0.0.1:8700; unset = no listener; non-loopback needs --admin-token; default from $EPP_MOCK_ADMIN_ADDR")
-	adminToken := flag.String("admin-token", envString(envAdminToken, ""), "bearer token for the admin listener (prefer $EPP_MOCK_ADMIN_TOKEN: flags are visible in process lists)")
-	san := flag.String("san", "", "comma-separated extra cert SANs (hostnames or IPs), e.g. a Docker Compose service name")
-	regProfile := flag.String("profile", envString(envProfile, "generic"), "registry profile: generic|nicat|internetx|eurid; named profiles are modelled on public registry documentation ("+profile.Provenance+") and need --mode=stateful; not the same as -fault-profile (fault injection); default from $EPP_MOCK_PROFILE, else generic")
-	fixturesPath := flag.String("fixtures", envString(envFixtures, ""), "YAML response fixture file layered ahead of the stateful core (fault -> fixture -> replay -> profile -> core); validate with 'mock-epp-server fixtures lint <file>'; default from $EPP_MOCK_FIXTURES")
-	replayPath := flag.String("replay", envString(envReplay, ""), "Phase 16 recording to replay as response fixtures after --fixtures (fault -> fixtures -> replay -> profile -> core); create one with 'mock-epp-server recording import'; default from $EPP_MOCK_REPLAY")
-	replayStrict := flag.Bool("replay-strict", envRStrict, "answer commands with no (or no more) recorded response with 2400 instead of falling through; needs --replay; default from $EPP_MOCK_REPLAY_STRICT, else false")
-	envAllowNL, err := envBool(envAllowNonLoopback, false)
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	if e.allowNL, err = envBool(envAllowNonLoopback, false); err != nil {
+		return e, err
 	}
-	recordPath := flag.String("record", envString(envRecord, ""), "write a redacted recording (0600, must not exist) of every exchange this mock serves (self-tap); with --upstream it records the proxy session instead; default from $EPP_MOCK_RECORD")
-	redactLevel := flag.String("redact", envString(envRedact, "strict"), "redaction level for --record: strict|names|none; none stores credentials and personal data unredacted; default from $EPP_MOCK_REDACT, else strict")
-	upstream := flag.String("upstream", envString(envUpstream, ""), "run as a recording proxy to this fixed host:port (verified TLS); needs --record; binds to loopback unless --allow-nonloopback-proxy; default from $EPP_MOCK_UPSTREAM")
-	upstreamCert := flag.String("upstream-cert", envString(envUpstreamCert, ""), "PEM client certificate file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_CERT")
-	upstreamKey := flag.String("upstream-key", envString(envUpstreamKey, ""), "PEM client key file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_KEY")
-	upstreamCA := flag.String("upstream-ca", envString(envUpstreamCA, ""), "PEM CA bundle for verifying the upstream; default from $EPP_MOCK_UPSTREAM_CA, else system roots")
-	allowNonLoopback := flag.Bool("allow-nonloopback-proxy", envAllowNL, "allow the recording proxy to listen on a non-loopback address (needed in Docker); default from $EPP_MOCK_ALLOW_NONLOOPBACK_PROXY, else false")
-	_ = flag.Bool("version", false, "print the version (mock-epp-server <version>) and exit")
-	flag.Parse()
+	return e, nil
+}
+
+// options holds the pointers to every registered flag value.
+type options struct {
+	addr              *string
+	faultProfile      *string
+	connectDelay      *string
+	loginMode         *string
+	loginFailCount    *int
+	responseDelay     *string
+	disconnectAfter   *int
+	malformedFrame    *string
+	faultMismatch     *string
+	maxFrame          *int
+	idleTimeout       *time.Duration
+	maxSessions       *int
+	maxObjects        *int
+	maxQueue          *int
+	maxCheckNames     *int
+	maxDSRecords      *int
+	mode              *string
+	authMode          *string
+	authFile          *string
+	strictServices    *bool
+	stateScope        *string
+	clockStart        *string
+	randSeed          *string
+	deleteGrace       *time.Duration
+	rgp               *bool
+	rgpRedemption     *time.Duration
+	rgpPendingDelete  *time.Duration
+	rgpPendingRestore *time.Duration
+	life              lifecycleFlags
+	clockMode         *string
+	transferWindow    *time.Duration
+	pollPiggyback     *bool
+	seedPath          *string
+	adminAddr         *string
+	adminToken        *string
+	san               *string
+	regProfile        *string
+	profileFile       *string
+	fixturesPath      *string
+	replayPath        *string
+	replayStrict      *bool
+	recordPath        *string
+	redactLevel       *string
+	upstream          *string
+	upstreamCert      *string
+	upstreamKey       *string
+	upstreamCA        *string
+	allowNonLoopback  *bool
+}
+
+// registerFlags registers every mock-epp-server flag on fs, with env-derived defaults.
+func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
+	addr := fs.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700")
+	faultProfile := fs.String("fault-profile", "", "path to YAML fault profile for fault injection (flags override YAML values); not the registry --profile")
+	connectDelay := fs.String("connect-delay", "", "sleep before TLS greeting (e.g. 2s, 500ms) [D-05]")
+	loginMode := fs.String("login-mode", "", "login fault: always|flap|hang|disconnect [D-03]")
+	loginFailCount := fs.Int("login-fail-count", 0, "login failures before allow in flap mode [D-03]")
+	responseDelay := fs.String("response-delay", "", "global response delay (e.g. 100ms) [D-06]")
+	disconnectAfter := fs.Int("disconnect-after", 0, "close after N operations, 0=disabled [D-04]")
+	malformedFrame := fs.String("malformed-frame", "", "length_overflow|invalid_xml|garbage [D-07]")
+	faultMismatch := fs.String("fault-mismatch", "", "op substring for mismatch response (e.g. domain:create) [D-08]")
+	maxFrame := fs.Int("max-frame", env.maxFrame, "maximum frame payload in bytes; larger frames are logged and the connection closed; default from $EPP_MOCK_MAX_FRAME, else 1048576")
+	idleTimeout := fs.Duration("idle-timeout", env.idle, "close a connection after this long without a complete frame; 0 disables; default from $EPP_MOCK_IDLE_TIMEOUT, else 5m")
+	maxSessions := fs.Int("max-sessions", env.maxSessions, "maximum concurrent connections; extra connections are logged and closed before the greeting; default from $EPP_MOCK_MAX_SESSIONS, else 256")
+	maxObjects := fs.Int("max-objects", env.maxObjects, "maximum stored objects per registry (domains + contacts + hosts); more get 2400; default from $EPP_MOCK_MAX_OBJECTS, else 100000")
+	maxQueue := fs.Int("max-queue", env.maxQueue, "maximum messages per registrar poll queue; new messages are dropped and logged when full; default from $EPP_MOCK_MAX_QUEUE, else 10000")
+	maxCheckNames := fs.Int("max-check-names", env.maxCheckNames, "maximum names per check command; more get result 2306; default from $EPP_MOCK_MAX_CHECK_NAMES, else 100")
+	maxDSRecords := fs.Int("max-ds-records", env.maxDSRecords, "maximum secDNS DS records per domain; more get result 2306; default from $EPP_MOCK_MAX_DS_RECORDS, else 8")
+	mode := fs.String("mode", envString(envMode, string(eppsim.ModeStateful)), "stateful|stateless; stateless restores v1.2.2 always-succeeds behaviour; default from $EPP_MOCK_MODE, else stateful")
+	authMode := fs.String("auth", envString(envAuth, "any"), "any|strict; strict accepts only configured clID/password pairs (2200 otherwise); default from $EPP_MOCK_AUTH, else any")
+	authFile := fs.String("auth-file", envString(envAuthFile, ""), "YAML file of users (users: [{id, password}]) for -auth strict; default from $EPP_MOCK_AUTH_FILE")
+	strictServices := fs.Bool("strict-services", env.strict, "reject undeclared object (2307) and extension (2103) namespaces; default from $EPP_MOCK_STRICT_SERVICES, else false")
+	stateScope := fs.String("state-scope", envString(envStateScope, string(eppsim.ScopeGlobal)), "global|registrar|connection; registry sharing across connections; default from $EPP_MOCK_STATE_SCOPE, else global")
+	clockStart := fs.String("clock-start", envString(envClockStart, ""), "RFC 3339 start of the virtual clock (frozen or running), e.g. 2026-01-15T10:00:00Z; default from $EPP_MOCK_CLOCK_START, else real time at startup")
+	randSeed := fs.String("rand-seed", envString(envRandSeed, ""), "unsigned integer seed for generated authInfo; default from $EPP_MOCK_RAND_SEED, else random (logged)")
+	deleteGrace := fs.Duration("delete-grace", env.grace, "keep deleted domains in pendingDelete for this long on the virtual clock (delete answers 1001); 0 deletes immediately; default from $EPP_MOCK_DELETE_GRACE, else 0")
+	rgp := fs.Bool("rgp", env.rgp, "enable the RFC 3915 redemption grace period: delete answers 1001 and the domain enters redemptionPeriod, restorable with rgp:restore; wins over --delete-grace; default from $EPP_MOCK_RGP, else false")
+	rgpRedemption := fs.Duration("rgp-redemption", env.rgpRed, "RGP redemptionPeriod length on the virtual clock; default from $EPP_MOCK_RGP_REDEMPTION, else 720h (30 days)")
+	rgpPendingDelete := fs.Duration("rgp-pending-delete", env.rgpPD, "RGP pendingDelete length after the redemptionPeriod; default from $EPP_MOCK_RGP_PENDING_DELETE, else 120h (5 days)")
+	rgpPendingRestore := fs.Duration("rgp-pending-restore", env.rgpPR, "window for the restore report after a restore request; default from $EPP_MOCK_RGP_PENDING_RESTORE, else 168h (7 days)")
+	life := registerLifecycleFlags(fs, env.life)
+	clockMode := fs.String("clock", envString(envClock, string(eppsim.ClockFrozen)), "frozen|running; running makes the virtual clock follow real time from --clock-start; default from $EPP_MOCK_CLOCK, else frozen")
+	transferWindow := fs.Duration("transfer-window", env.window, "auto-approve pending domain transfers after this long on the virtual clock; 0 disables; default from $EPP_MOCK_TRANSFER_WINDOW, else 15s")
+	pollPiggyback := fs.Bool("poll-piggyback", env.piggy, "add <msgQ count id/> to every logged-in response while the poll queue is non-empty; default from $EPP_MOCK_POLL_PIGGYBACK, else false")
+	seedPath := fs.String("seed", envString(envSeed, ""), "YAML seed file loaded into the registry at startup and restored by reset; default from $EPP_MOCK_SEED")
+	adminAddr := fs.String("admin-addr", envString(envAdminAddr, ""), "opt-in HTTP admin listener (host:port), e.g. 127.0.0.1:8700; unset = no listener; non-loopback needs --admin-token; default from $EPP_MOCK_ADMIN_ADDR")
+	adminToken := fs.String("admin-token", envString(envAdminToken, ""), "bearer token for the admin listener (prefer $EPP_MOCK_ADMIN_TOKEN: flags are visible in process lists)")
+	san := fs.String("san", envString(envSAN, ""), "comma-separated extra cert SANs (hostnames or IPs), e.g. a Docker Compose service name (default from $EPP_MOCK_SAN)")
+	profileFile := fs.String("profile-file", envString(envProfileFile, ""), "path to a user registry profile YAML (data only; base: inherits a built-in profile); unverified; mutually exclusive with --profile; stateful only; default from $EPP_MOCK_PROFILE_FILE")
+	regProfile := fs.String("profile", envString(envProfile, "generic"), "registry profile: generic|nicat|internetx|eurid; named profiles are modelled on public registry documentation ("+profile.Provenance+") and need --mode=stateful; not the same as -fault-profile (fault injection); default from $EPP_MOCK_PROFILE, else generic")
+	fixturesPath := fs.String("fixtures", envString(envFixtures, ""), "YAML response fixture file layered ahead of the stateful core (fault -> fixture -> replay -> profile -> core); validate with 'mock-epp-server fixtures lint <file>'; default from $EPP_MOCK_FIXTURES")
+	replayPath := fs.String("replay", envString(envReplay, ""), "Phase 16 recording to replay as response fixtures after --fixtures (fault -> fixtures -> replay -> profile -> core); create one with 'mock-epp-server recording import'; default from $EPP_MOCK_REPLAY")
+	replayStrict := fs.Bool("replay-strict", env.rStrict, "answer commands with no (or no more) recorded response with 2400 instead of falling through; needs --replay; default from $EPP_MOCK_REPLAY_STRICT, else false")
+	recordPath := fs.String("record", envString(envRecord, ""), "write a redacted recording (0600, must not exist) of every exchange this mock serves (self-tap); with --upstream it records the proxy session instead; default from $EPP_MOCK_RECORD")
+	redactLevel := fs.String("redact", envString(envRedact, "strict"), "redaction level for --record: strict|names|none; none stores credentials and personal data unredacted; default from $EPP_MOCK_REDACT, else strict")
+	upstream := fs.String("upstream", envString(envUpstream, ""), "run as a recording proxy to this fixed host:port (verified TLS); needs --record; binds to loopback unless --allow-nonloopback-proxy; default from $EPP_MOCK_UPSTREAM")
+	upstreamCert := fs.String("upstream-cert", envString(envUpstreamCert, ""), "PEM client certificate file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_CERT")
+	upstreamKey := fs.String("upstream-key", envString(envUpstreamKey, ""), "PEM client key file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_KEY")
+	upstreamCA := fs.String("upstream-ca", envString(envUpstreamCA, ""), "PEM CA bundle for verifying the upstream; default from $EPP_MOCK_UPSTREAM_CA, else system roots")
+	allowNonLoopback := fs.Bool("allow-nonloopback-proxy", env.allowNL, "allow the recording proxy to listen on a non-loopback address (needed in Docker); default from $EPP_MOCK_ALLOW_NONLOOPBACK_PROXY, else false")
+	_ = fs.Bool("version", false, "print the version (mock-epp-server <version>) and exit")
+	return &options{
+		addr:              addr,
+		faultProfile:      faultProfile,
+		connectDelay:      connectDelay,
+		loginMode:         loginMode,
+		loginFailCount:    loginFailCount,
+		responseDelay:     responseDelay,
+		disconnectAfter:   disconnectAfter,
+		malformedFrame:    malformedFrame,
+		faultMismatch:     faultMismatch,
+		maxFrame:          maxFrame,
+		idleTimeout:       idleTimeout,
+		maxSessions:       maxSessions,
+		maxObjects:        maxObjects,
+		maxQueue:          maxQueue,
+		maxCheckNames:     maxCheckNames,
+		maxDSRecords:      maxDSRecords,
+		mode:              mode,
+		authMode:          authMode,
+		authFile:          authFile,
+		strictServices:    strictServices,
+		stateScope:        stateScope,
+		clockStart:        clockStart,
+		randSeed:          randSeed,
+		deleteGrace:       deleteGrace,
+		rgp:               rgp,
+		rgpRedemption:     rgpRedemption,
+		rgpPendingDelete:  rgpPendingDelete,
+		rgpPendingRestore: rgpPendingRestore,
+		life:              life,
+		clockMode:         clockMode,
+		transferWindow:    transferWindow,
+		pollPiggyback:     pollPiggyback,
+		seedPath:          seedPath,
+		adminAddr:         adminAddr,
+		adminToken:        adminToken,
+		san:               san,
+		regProfile:        regProfile,
+		profileFile:       profileFile,
+		fixturesPath:      fixturesPath,
+		replayPath:        replayPath,
+		replayStrict:      replayStrict,
+		recordPath:        recordPath,
+		redactLevel:       redactLevel,
+		upstream:          upstream,
+		upstreamCert:      upstreamCert,
+		upstreamKey:       upstreamKey,
+		upstreamCA:        upstreamCA,
+		allowNonLoopback:  allowNonLoopback,
+	}
+}
+
+// run is the testable entry point: it returns the process exit code and never calls os.Exit.
+func run(args []string) int {
+	if len(args) > 0 && args[0] == "fixtures" {
+		return runFixtures(args[1:], os.Stdout, os.Stderr) // D-15: before any flag/env parsing
+	}
+	if len(args) > 0 && args[0] == "recording" {
+		return runRecording(args[1:], os.Stdin, os.Stdout, os.Stderr) // Phase 16: before any flag/env parsing
+	}
+	if wantsVersion(args) {
+		fmt.Println("mock-epp-server " + version)
+		return 0
+	}
+	env, err := loadEnvDefaults()
+	if err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 1
+	}
+	fs := flag.NewFlagSet("mock-epp-server", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	o := registerFlags(fs, env)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	given := explicitFlags(fs)
 
 	faultFlagsSet := false
-	flag.Visit(func(f *flag.Flag) {
-		switch f.Name {
+	for name := range given {
+		switch name {
 		case "connect-delay", "login-mode", "login-fail-count", "response-delay", "disconnect-after", "malformed-frame", "fault-mismatch":
 			faultFlagsSet = true
 		}
-	})
+	}
 	pf := proxyFlags{
-		Upstream: *upstream, Cert: *upstreamCert, Key: *upstreamKey, CA: *upstreamCA, Record: *recordPath, Addr: *addr,
-		AllowNonLoopback: *allowNonLoopback, Fixtures: *fixturesPath, Replay: *replayPath, Seed: *seedPath, Profile: *regProfile,
-		FaultProfile: *faultProfile, AdminAddr: *adminAddr, Mode: *mode, ReplayStrict: *replayStrict, FaultFlagsSet: faultFlagsSet,
+		Upstream: *o.upstream, Cert: *o.upstreamCert, Key: *o.upstreamKey, CA: *o.upstreamCA, Record: *o.recordPath, Addr: *o.addr,
+		AllowNonLoopback: *o.allowNonLoopback, Fixtures: *o.fixturesPath, Replay: *o.replayPath, Seed: *o.seedPath, Profile: *o.regProfile, ProfileFile: *o.profileFile,
+		FaultProfile: *o.faultProfile, AdminAddr: *o.adminAddr, Mode: *o.mode, ReplayStrict: *o.replayStrict, FaultFlagsSet: faultFlagsSet,
+		SimFlagsSet: simFlagsSet(given),
+	}
+	if given["mode"] && *o.mode == string(eppsim.ModeStateful) {
+		pf.SimFlagsSet = append(pf.SimFlagsSet, "mode stateful")
+	}
+	if *o.upstream != "" {
+		for _, w := range proxyEnvWarnings(os.Getenv, given) {
+			log.Printf("mock-epp-server: warning: %s", w)
+		}
 	}
 	if err := validateProxy(pf); err != nil {
 		fmt.Fprintf(os.Stderr, "mock-epp-server: %s\n", strings.ReplaceAll(err.Error(), "\n", "\nmock-epp-server: "))
-		os.Exit(2)
+		return 2
 	}
 
-	if _, err := record.ParseLevel(*redactLevel); err != nil {
+	if _, err := record.ParseLevel(*o.redactLevel); err != nil {
 		fmt.Fprintf(os.Stderr, "mock-epp-server: --redact: %v\n", err)
-		os.Exit(2)
+		return 2
 	}
-	if *recordPath == "" {
-		redactSet := false
-		flag.Visit(func(f *flag.Flag) { redactSet = redactSet || f.Name == "redact" })
+	if *o.recordPath == "" {
+		redactSet := given["redact"]
 		if _, ok := os.LookupEnv(envRedact); ok {
 			redactSet = true
 		}
@@ -532,119 +711,156 @@ func main() {
 		}
 	}
 
-	if *replayStrict && *replayPath == "" {
+	if *o.replayStrict && *o.replayPath == "" {
 		fmt.Fprintln(os.Stderr, "mock-epp-server: --replay-strict needs --replay")
-		os.Exit(2)
+		return 2
 	}
 
-	if *maxFrame < 1 {
-		log.Fatalf("mock-epp-server: -max-frame must be >= 1, got %d", *maxFrame)
+	if *o.maxFrame < 1 {
+		log.Printf("mock-epp-server: -max-frame must be >= 1, got %d", *o.maxFrame)
+		return 1
 	}
 
-	if *upstream != "" {
-		proxyMain(pf, *redactLevel, *san, *maxFrame, *idleTimeout)
-		return
+	if *o.upstream != "" {
+		proxyMain(pf, *o.redactLevel, *o.san, *o.maxFrame, *o.idleTimeout)
+		return 0
 	}
 
 	limits := eppsim.Limits{
-		IdleTimeout:   *idleTimeout,
-		MaxSessions:   *maxSessions,
-		MaxObjects:    *maxObjects,
-		MaxQueue:      *maxQueue,
-		MaxCheckNames: *maxCheckNames,
-		MaxDSRecords:  *maxDSRecords,
+		IdleTimeout:   *o.idleTimeout,
+		MaxSessions:   *o.maxSessions,
+		MaxObjects:    *o.maxObjects,
+		MaxQueue:      *o.maxQueue,
+		MaxCheckNames: *o.maxCheckNames,
+		MaxDSRecords:  *o.maxDSRecords,
 	}
 	if err := limits.Validate(); err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
 
-	if *adminAddr != "" {
-		if err := admin.ValidateBind(*adminAddr, *adminToken); err != nil {
-			log.Fatalf("mock-epp-server: %v", err)
+	if *o.adminAddr != "" {
+		if err := admin.ValidateBind(*o.adminAddr, *o.adminToken); err != nil {
+			log.Printf("mock-epp-server: %v", err)
+			return 1
 		}
-		if *adminAddr == *addr {
-			log.Fatalf("mock-epp-server: --admin-addr must differ from --addr")
+		if *o.adminAddr == *o.addr {
+			log.Printf("mock-epp-server: --admin-addr must differ from --addr")
+			return 1
 		}
-	} else if *adminToken != "" {
+	} else if *o.adminToken != "" {
 		log.Printf("mock-epp-server: warning: --admin-token is set but --admin-addr is not; no admin listener")
 	}
 
-	m, err := eppsim.ParseMode(*mode)
+	m, err := eppsim.ParseMode(*o.mode)
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
-	if _, err := eppsim.CheckProfile(*regProfile, m); err != nil {
+	var userProf *profile.Profile
+	if *o.profileFile != "" {
+		if given["profile"] || strings.TrimSpace(os.Getenv(envProfile)) != "" {
+			fmt.Fprintln(os.Stderr, "mock-epp-server: --profile-file cannot be combined with --profile / "+envProfile)
+			return 2
+		}
+		up, err := profile.LoadFile(*o.profileFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
+			return 2
+		}
+		if err := eppsim.CheckUserProfile(up, m); err != nil {
+			fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
+			return 2
+		}
+		userProf = up
+	} else if _, err := eppsim.CheckProfile(*o.regProfile, m); err != nil {
 		fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
-		os.Exit(2) // D-08: startup error, usage-class exit code
+		return 2 // D-08: startup error, usage-class exit code
 	}
 	explicit := strings.TrimSpace(os.Getenv(envMode)) != ""
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "mode" {
-			explicit = true
-		}
-	})
-	auth, warnings, err := buildAuthConfig(*authMode, *authFile, os.Getenv(envAuthUsers))
+	if given["mode"] {
+		explicit = true
+	}
+	auth, warnings, err := buildAuthConfig(*o.authMode, *o.authFile, os.Getenv(envAuthUsers))
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
 	for _, w := range warnings {
 		log.Printf("mock-epp-server: warning: %s", w)
 	}
-	if m == eppsim.ModeStateless && (auth.Strict || *strictServices) {
+	if m == eppsim.ModeStateless && (auth.Strict || *o.strictServices) {
 		log.Printf("mock-epp-server: warning: --auth and --strict-services are ignored in stateless mode")
 	}
 
-	scope, err := eppsim.ParseStateScope(*stateScope)
+	scope, err := eppsim.ParseStateScope(*o.stateScope)
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
-	cm, err := eppsim.ParseClockMode(*clockMode)
+	cm, err := eppsim.ParseClockMode(*o.clockMode)
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
-	if *transferWindow < 0 {
-		log.Fatalf("mock-epp-server: invalid --transfer-window=%s: must be >= 0", *transferWindow)
+	if *o.transferWindow < 0 {
+		log.Printf("mock-epp-server: invalid --transfer-window=%s: must be >= 0", *o.transferWindow)
+		return 1
 	}
-	if *deleteGrace < 0 {
-		log.Fatalf("mock-epp-server: invalid --delete-grace=%s: must be >= 0", *deleteGrace)
+	if *o.deleteGrace < 0 {
+		log.Printf("mock-epp-server: invalid --delete-grace=%s: must be >= 0", *o.deleteGrace)
+		return 1
 	}
 	for _, p := range []struct {
 		name string
 		d    time.Duration
-	}{{"rgp-redemption", *rgpRedemption}, {"rgp-pending-delete", *rgpPendingDelete}, {"rgp-pending-restore", *rgpPendingRestore}} {
+	}{{"rgp-redemption", *o.rgpRedemption}, {"rgp-pending-delete", *o.rgpPendingDelete}, {"rgp-pending-restore", *o.rgpPendingRestore}} {
 		if p.d <= 0 {
-			log.Fatalf("mock-epp-server: invalid --%s=%s: must be > 0", p.name, p.d)
+			log.Printf("mock-epp-server: invalid --%s=%s: must be > 0", p.name, p.d)
+			return 1
 		}
 	}
-	start, startExplicit, err := parseClockStart(*clockStart, time.Now())
-	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+	// With a profile file the grace/rgp pairing is checked on the effective config by NewServer.
+	if err := o.life.validate(*o.rgp || userProf != nil); err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
-	seed, seedExplicit, err := parseRandSeed(*randSeed)
+	start, startExplicit, err := parseClockStart(*o.clockStart, time.Now())
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
+	}
+	seed, seedExplicit, err := parseRandSeed(*o.randSeed)
+	if err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
 	if m == eppsim.ModeStateless {
-		set := *stateScope != string(eppsim.ScopeGlobal) || *clockStart != "" || *randSeed != "" || *deleteGrace != 0 || *rgp ||
-			*clockMode != string(eppsim.ClockFrozen) || *transferWindow != defaultTransferWindow || *pollPiggyback
-		flag.Visit(func(f *flag.Flag) {
-			switch f.Name {
+		set := *o.stateScope != string(eppsim.ScopeGlobal) || *o.clockStart != "" || *o.randSeed != "" || *o.deleteGrace != 0 || *o.rgp ||
+			*o.clockMode != string(eppsim.ClockFrozen) || *o.transferWindow != eppsim.DefaultTransferWindow || *o.pollPiggyback
+		for name := range given {
+			switch name {
 			case "state-scope", "clock-start", "rand-seed", "delete-grace", "clock", "transfer-window", "poll-piggyback",
 				"rgp", "rgp-redemption", "rgp-pending-delete", "rgp-pending-restore", "max-ds-records":
 				set = true
+			default:
+				if lifecycleFlagNames[name] {
+					set = true
+				}
 			}
-		})
+		}
 		if set {
-			log.Printf("mock-epp-server: warning: --state-scope, --clock-start, --clock, --rand-seed, --delete-grace, --transfer-window, --poll-piggyback, --rgp, --rgp-redemption, --rgp-pending-delete, --rgp-pending-restore and --max-ds-records are ignored in stateless mode")
+			log.Printf("mock-epp-server: warning: --state-scope, --clock-start, --clock, --rand-seed, --delete-grace, --transfer-window, --poll-piggyback, --rgp, --rgp-redemption, --rgp-pending-delete, --rgp-pending-restore, --max-ds-records and the lifecycle flags (--grace, --exdate-mode, --transfer-lock, --poll-events, ...) are ignored in stateless mode")
 		}
 	}
 
 	var sd *simseed.Seed
-	if *seedPath != "" {
+	if *o.seedPath != "" {
 		if m == eppsim.ModeStateless {
 			log.Printf("mock-epp-server: warning: --seed is ignored in stateless mode")
-		} else if sd, err = simseed.LoadFile(*seedPath); err != nil {
-			log.Fatalf("mock-epp-server: %v", err)
+		} else if sd, err = simseed.LoadFile(*o.seedPath); err != nil {
+			log.Printf("mock-epp-server: %v", err)
+			return 1
 		}
 	}
 
@@ -652,46 +868,35 @@ func main() {
 		fx      *fixture.Set
 		fxWarns []string
 	)
-	if *fixturesPath != "" {
-		if fx, fxWarns, err = fixture.LoadFile(*fixturesPath); err != nil {
-			log.Fatalf("mock-epp-server: %v", err)
+	if *o.fixturesPath != "" {
+		if fx, fxWarns, err = fixture.LoadFile(*o.fixturesPath); err != nil {
+			log.Printf("mock-epp-server: %v", err)
+			return 1
 		}
 	}
 
-	rec, replayWarns, err := loadReplay(*replayPath)
+	rec, replayWarns, err := loadReplay(*o.replayPath)
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
 
 	faultProf, err := loadFaultProfile(
-		*faultProfile,
-		*connectDelay, *loginMode, *loginFailCount,
-		*responseDelay, *disconnectAfter,
-		*malformedFrame, *faultMismatch,
+		given,
+		*o.faultProfile,
+		*o.connectDelay, *o.loginMode, *o.loginFailCount,
+		*o.responseDelay, *o.disconnectAfter,
+		*o.malformedFrame, *o.faultMismatch,
 	)
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
+		log.Printf("mock-epp-server: %v", err)
+		return 1
 	}
 
-	rw, finishRec, err := openRecorder(*recordPath, *redactLevel, start, os.Stderr)
+	cert, err := genSelfSignedCert(splitSANs(*o.san))
 	if err != nil {
-		log.Fatalf("mock-epp-server: %v", err)
-	}
-
-	srv, err := eppsim.NewServer(eppsim.Config{Profile: faultProf, RegistryProfile: *regProfile, TransferWindowExplicit: transferWindowExplicit(), MaxFrame: *maxFrame, Limits: limits,
-		Mode: m, Auth: auth, StrictServices: *strictServices,
-		ClockStart: start, RandSeed: seed, StateScope: scope, DeleteGrace: *deleteGrace,
-		RGP: *rgp, RGPRedemption: *rgpRedemption, RGPPendingDelete: *rgpPendingDelete, RGPPendingRestore: *rgpPendingRestore,
-		ClockMode: cm, TransferWindow: *transferWindow, PollPiggyback: *pollPiggyback, Seed: sd, Fixtures: fx,
-		Replay: rec, ReplaySource: *replayPath, ReplayStrict: *replayStrict, Record: rw})
-	if err != nil {
-		discardRecorder(*recordPath, finishRec)
-		log.Fatalf("mock-epp-server: %v", err)
-	}
-	cert, err := genSelfSignedCert(splitSANs(*san))
-	if err != nil {
-		discardRecorder(*recordPath, finishRec)
-		log.Fatalf("mock-epp-server: generate cert: %v", err)
+		log.Printf("mock-epp-server: generate cert: %v", err)
+		return 1
 	}
 
 	tlsCfg := &tls.Config{
@@ -700,20 +905,72 @@ func main() {
 		// No ClientAuth — any EPP client can connect without credentials.
 	}
 
-	ln, err := tls.Listen("tcp", *addr, tlsCfg)
+	// Bind every listener BEFORE opening the --record file so a bind failure can never leave a recording behind.
+	ln, err := tls.Listen("tcp", *o.addr, tlsCfg)
 	if err != nil {
-		discardRecorder(*recordPath, finishRec)
-		log.Fatalf("mock-epp-server: listen %s: %v", *addr, err)
+		log.Printf("mock-epp-server: listen %s: %v", *o.addr, err)
+		return 1
 	}
 	defer ln.Close() //nolint:errcheck // best-effort close in defer; server shutdown, see CONVENTIONS.md §3
 
+	var admLn net.Listener
+	if *o.adminAddr != "" {
+		admLn, err = admin.Listen(*o.adminAddr, *o.adminToken)
+		if err != nil {
+			log.Printf("mock-epp-server: admin: %v", err)
+			return 1
+		}
+		defer func() {
+			if admLn != nil { // nil once admin.Serve owns the listener
+				_ = admLn.Close() //nolint:errcheck // best-effort close in defer; admin listener teardown
+			}
+		}()
+	}
+
+	rw, finishRec, err := openRecorder(*o.recordPath, *o.redactLevel, start, os.Stderr)
+	if err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 1
+	}
+	fail := func(format string, a ...any) int {
+		discardRecorder(*o.recordPath, finishRec)
+		log.Printf(format, a...)
+		return 1
+	}
+
+	cfg := eppsim.Config{Version: version, Profile: faultProf, RegistryProfile: *o.regProfile, TransferWindowExplicit: transferWindowExplicit(given), MaxFrame: *o.maxFrame, Limits: limits,
+		Mode: m, Auth: auth, StrictServices: *o.strictServices,
+		ClockStart: start, RandSeed: seed, StateScope: scope, DeleteGrace: *o.deleteGrace,
+		RGP: *o.rgp, RGPRedemption: *o.rgpRedemption, RGPPendingDelete: *o.rgpPendingDelete, RGPPendingRestore: *o.rgpPendingRestore,
+		ClockMode: cm, TransferWindow: *o.transferWindow, PollPiggyback: *o.pollPiggyback, Seed: sd, Fixtures: fx,
+		Replay: rec, ReplaySource: *o.replayPath, ReplayStrict: *o.replayStrict, Record: rw}
+	o.life.apply(&cfg)
+	if userProf != nil {
+		cfg.RegistryProfile = ""
+		cfg.UserProfile = userProf
+		cfg.Explicit = explicitSettings(given)
+	}
+	srv, err := eppsim.NewServer(cfg)
+	if err != nil {
+		if userProf != nil && errors.Is(err, eppsim.ErrGraceNeedsRGP) {
+			return fail("mock-epp-server: %s: %v", *o.profileFile, err)
+		}
+		return fail("mock-epp-server: %v", err)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("mock-epp-server listening on %s (TLS, no client auth)", *addr)
+	log.Printf("mock-epp-server listening on %s (TLS, no client auth)", *o.addr)
 	log.Printf("mock-epp-server: %s", modeBanner(m, explicit))
 	log.Printf("mock-epp-server: version=%s", version)
-	log.Printf("mock-epp-server: %s", profileBanner(srv.ProfileInfo()))
+	if userProf != nil {
+		log.Printf("mock-epp-server: %s", userProfileBanner(srv.ProfileInfo(), *o.profileFile))
+		if cl := userProf.TemplatedClasses(); len(cl) > 0 {
+			log.Printf("mock-epp-server: poll templates: unverified wording (classes: %s)", strings.Join(cl, ","))
+		}
+	} else {
+		log.Printf("mock-epp-server: %s", profileBanner(srv.ProfileInfo()))
+	}
 	for _, n := range srv.ProfileNotes() {
 		log.Printf("mock-epp-server: %s", n)
 	}
@@ -727,7 +984,7 @@ func main() {
 	} else {
 		log.Printf("mock-epp-server: auth=any")
 	}
-	log.Printf("mock-epp-server: strict-services=%t", *strictServices)
+	log.Printf("mock-epp-server: strict-services=%t", *o.strictServices)
 	log.Printf("mock-epp-server: state-scope=%s", scope)
 	clockSrc := "real time at startup"
 	if startExplicit {
@@ -740,19 +997,21 @@ func main() {
 	}
 	log.Printf("mock-epp-server: rand-seed=%d (%s)", seed, seedSrc)
 	graceSrc := "immediate delete"
-	if *deleteGrace != 0 {
+	if *o.deleteGrace != 0 {
 		graceSrc = "pendingDelete, purged on the virtual clock"
 	}
-	log.Printf("mock-epp-server: delete-grace=%s (%s)", *deleteGrace, graceSrc)
-	log.Printf("mock-epp-server: rgp=%t (redemption=%s pending-delete=%s pending-restore=%s)", *rgp, *rgpRedemption, *rgpPendingDelete, *rgpPendingRestore)
-	log.Printf("mock-epp-server: max-ds-records=%d", *maxDSRecords)
+	log.Printf("mock-epp-server: delete-grace=%s (%s)", *o.deleteGrace, graceSrc)
+	log.Printf("mock-epp-server: rgp=%t (redemption=%s pending-delete=%s pending-restore=%s)", *o.rgp, *o.rgpRedemption, *o.rgpPendingDelete, *o.rgpPendingRestore)
+	log.Printf("mock-epp-server: grace=%t (add=%s renew=%s autorenew=%s transfer=%s) exdate-mode=%q transfer-lock=%s contact-transfer=%t poll-events=%q",
+		*o.life.grace, *o.life.addGrace, *o.life.renewGrace, *o.life.autoRenewGrace, *o.life.transferGrace, *o.life.exdateMode, *o.life.transferLock, *o.life.contactTransfer, *o.life.pollEvents)
+	log.Printf("mock-epp-server: max-ds-records=%d", *o.maxDSRecords)
 	windowSrc := "pending transfers auto-approve on the virtual clock"
-	if *transferWindow == 0 {
+	if *o.transferWindow == 0 {
 		windowSrc = "auto-approval disabled"
 	}
-	log.Printf("mock-epp-server: transfer-window=%s (%s)", *transferWindow, windowSrc)
-	log.Printf("mock-epp-server: poll-piggyback=%t", *pollPiggyback)
-	log.Printf("mock-epp-server: max frame payload %d bytes", *maxFrame)
+	log.Printf("mock-epp-server: transfer-window=%s (%s)", *o.transferWindow, windowSrc)
+	log.Printf("mock-epp-server: poll-piggyback=%t", *o.pollPiggyback)
+	log.Printf("mock-epp-server: max frame payload %d bytes", *o.maxFrame)
 
 	idle := "disabled"
 	if limits.IdleTimeout > 0 {
@@ -763,10 +1022,10 @@ func main() {
 		limits.MaxSessions, limits.MaxCheckNames, limits.MaxObjects, limits.MaxQueue)
 
 	if sd != nil {
-		log.Printf("mock-epp-server: seed=%s (%s)", *seedPath, sd.Counts())
+		log.Printf("mock-epp-server: seed=%s (%s)", *o.seedPath, sd.Counts())
 	}
 	if fx != nil {
-		for _, l := range fixtureListing(*fixturesPath, fx, fxWarns) {
+		for _, l := range fixtureListing(*o.fixturesPath, fx, fxWarns) {
 			log.Printf("mock-epp-server: %s", l)
 		}
 	}
@@ -777,16 +1036,13 @@ func main() {
 		log.Printf("mock-epp-server: %s", w)
 	}
 	if rw != nil {
-		log.Printf("mock-epp-server: record=%s (self-tap, redact=%s)", *recordPath, *redactLevel)
+		log.Printf("mock-epp-server: record=%s (self-tap, redact=%s)", *o.recordPath, *o.redactLevel)
 	}
-	if *adminAddr != "" {
-		adm, err := startAdmin(*adminAddr, *adminToken, srv)
-		if err != nil {
-			log.Printf("mock-epp-server: %v", err)
-			return
-		}
+	if *o.adminAddr != "" {
+		adm := admin.Serve(admLn, srv, admin.Options{Token: *o.adminToken})
+		admLn = nil
 		tokenNote := "no token"
-		if *adminToken != "" {
+		if *o.adminToken != "" {
 			tokenNote = "token required"
 		}
 		log.Printf("mock-epp-server: admin listening on %s (%s)", adm.Addr(), tokenNote)
@@ -799,7 +1055,7 @@ func main() {
 		}()
 	}
 	if err := srv.Serve(ctx, ln); err != nil {
-		log.Printf("mock-epp-server: serve: %v", err) // log and return; no log.Fatalf after defers (gocritic exitAfterDefer)
+		log.Printf("mock-epp-server: serve: %v", err) // log and return: no fatal exit after defers (gocritic exitAfterDefer)
 	}
 	if finishRec != nil {
 		line, err := finishRec()
@@ -808,15 +1064,7 @@ func main() {
 		}
 		log.Printf("mock-epp-server: %s", line)
 	}
-}
-
-// startAdmin starts the opt-in admin listener over c.
-func startAdmin(addr, token string, c admin.Controller) (*admin.Server, error) {
-	s, err := admin.Start(addr, c, admin.Options{Token: token})
-	if err != nil {
-		return nil, fmt.Errorf("admin: %w", err)
-	}
-	return s, nil
+	return 0
 }
 
 // splitSANs parses the -san flag value into a list of non-empty entries.

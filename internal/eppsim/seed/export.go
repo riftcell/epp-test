@@ -29,7 +29,7 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 		sc := Contact{
 			ID: c.ID, ClID: c.ClID, CrID: c.CrID, UpID: c.UpID,
 			CrDate: dateStr(c.CrDate), UpDate: dateStr(c.UpDate),
-			AuthInfo: maskAuth(c.AuthInfo, mask), Statuses: c.Statuses, Email: c.Email,
+			AuthInfo: maskAuth(c.AuthInfo, mask), Statuses: c.Statuses, Email: c.Email, TrDate: dateStr(c.TrDate),
 		}
 		for _, p := range c.Postal {
 			sc.PostalInfo = append(sc.PostalInfo, PostalInfo{
@@ -76,6 +76,9 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 		if d.RGP != nil {
 			sd.RGP = &RGP{Status: d.RGP.Status, ResTime: dateStr(d.RGP.ResTime), PendingDeleteStart: dateStr(d.RGP.PDStart)}
 		}
+		for _, w := range d.Grace {
+			sd.Grace = append(sd.Grace, GraceWindow{Type: w.Kind, End: dateStr(w.End)})
+		}
 		for _, c := range d.Contacts {
 			sd.Contacts = append(sd.Contacts, DomainContact{Type: c.Type, ID: c.ID})
 		}
@@ -92,6 +95,9 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 		}
 		out.Transfers = append(out.Transfers, Transfer{Domain: t.Domain, To: t.ReID, ReDate: dateStr(t.ReDate), Period: period})
 	}
+	for _, t := range snap.ContactTransfers {
+		out.ContactTransfers = append(out.ContactTransfers, ContactTransfer{Contact: t.Contact, To: t.ReID, ReDate: dateStr(t.ReDate)})
+	}
 	for _, m := range snap.Messages {
 		sm := Message{ClID: m.ClID, QDate: dateStr(m.QDate), Msg: m.Text, ResData: m.ResData}
 		if m.ID != 0 {
@@ -102,6 +108,12 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 				Name: tr.Name, TrStatus: tr.Status, ReID: tr.ReID, AcID: tr.AcID,
 				ReDate: dateStr(tr.ReDate), AcDate: dateStr(tr.AcDate), ExDate: dateStr(tr.ExDate),
 			}
+		}
+		if tr := m.Transfer; tr != nil && tr.Contact {
+			sm.Transfer.Object = "contact"
+		}
+		if p := m.Pan; p != nil {
+			sm.Pan = &PanData{Name: p.Name, Result: p.Result, Date: dateStr(p.Date)}
 		}
 		out.Messages = append(out.Messages, sm)
 	}

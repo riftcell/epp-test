@@ -1,6 +1,14 @@
 package registrar
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
+
+// ErrUnsupported is returned when a registrar does not implement an optional
+// operation (for example SecDNS or RGP restore). It is a plain sentinel,
+// separate from EPPError, so callers match it with errors.Is.
+var ErrUnsupported = errors.New("operation not supported by this registrar")
 
 // EPPError carries an EPP result code and associated message from the server.
 // Callers use errors.As to extract and inspect the code:

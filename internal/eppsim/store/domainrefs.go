@@ -12,6 +12,7 @@ func cloneDomain(d *Domain) *Domain {
 	out.Contacts = slices.Clone(d.Contacts)
 	out.NS = slices.Clone(d.NS)
 	out.DS = slices.Clone(d.DS)
+	out.Grace = slices.Clone(d.Grace)
 	if d.Transfer != nil {
 		t := *d.Transfer
 		out.Transfer = &t
@@ -98,9 +99,15 @@ func (r *Registry) view(d *Domain) DomainView {
 	if d.RGP != nil {
 		rgpStatus = d.RGP.Status
 	}
+	var rgpStatuses []string
+	if rgpStatus != "" {
+		rgpStatuses = []string{rgpStatus}
+	} else if len(d.Grace) > 0 {
+		rgpStatuses = graceStatuses(d, r.clock.Now())
+	}
 	return DomainView{
-		RGPStatus: rgpStatus,
-		Name:      d.Name, ROID: d.ROID, ClID: d.ClID, CrID: d.CrID, UpID: d.UpID,
+		RGPStatus: rgpStatus, RGPStatuses: rgpStatuses,
+		Name: d.Name, ROID: d.ROID, ClID: d.ClID, CrID: d.CrID, UpID: d.UpID,
 		CrDate: d.CrDate, UpDate: d.UpDate, ExDate: d.ExDate, TrDate: d.TrDate,
 		AuthInfo:   d.AuthInfo,
 		Statuses:   DomainStatuses(d.Statuses, len(d.NS)),

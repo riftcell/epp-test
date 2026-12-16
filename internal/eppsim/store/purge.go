@@ -1,74 +1,96 @@
 package store
 
 import (
-	"maps"
-	"slices"
-	"strings"
+	"container/heap"
 	"time"
 )
 
-// expireLocked is the single lazy time hook (D-02, Phase 11 D-05): it auto-approves pending transfers whose
-// ReDate+transferWindow <= now, then purges pendingDelete domains whose DeleteAt+deleteGrace <= now and advances RGP domains
-// through redemptionPeriod / pendingRestore / pendingDelete / purge (D-06).
-// Every exported command calls it first under the write lock. Caller holds r.mu (write).
+// expireLocked is the single lazy time hook (D-02, D-03): one chronological pass over (time, kind rank, name)
+// events - transfer auto-approval, RGP transitions and non-RGP purges. Every exported command calls it first under
+// the write lock. Caller holds r.mu (write).
 func (r *Registry) expireLocked(now time.Time) {
 	dueT := !r.nextTransfer.IsZero() && !now.Before(r.nextTransfer)
 	dueP := !r.nextPurge.IsZero() && !now.Before(r.nextPurge)
-	if dueT {
-		r.autoApproveDueLocked(now)
-	}
-	if dueP {
-		for _, name := range slices.Sorted(maps.Keys(r.domains)) {
-			d := r.domains[name]
-			if d.RGP != nil {
-				nd, changed := r.advanceRGPLocked(d, now)
-				switch {
-				case nd == nil:
-					r.unlinkDomain(d)
-					delete(r.domains, name)
-				case changed:
-					r.domains[name] = nd
-				}
-				continue
-			}
-			if !d.DeleteAt.IsZero() && !now.Before(d.DeleteAt.Add(r.deleteGrace)) {
-				r.unlinkDomain(d)
-				delete(r.domains, name)
-			}
-		}
-		r.scheduleNextPurge()
-	}
-}
-
-// autoApproveDueLocked completes every due pending transfer as serverApproved at its deadline, in
-// (deadline, name) order so msgIDs and authInfo draws are deterministic. Caller holds r.mu (write).
-func (r *Registry) autoApproveDueLocked(now time.Time) {
-	if r.transferWindow <= 0 {
-		r.scheduleNextTransfer()
+	defer r.pruneGrace(now)
+	dueX := r.exDateActive() && r.exDateDue(now)
+	if !dueT && !dueP && !dueX {
 		return
 	}
-	type due struct {
-		at   time.Time
-		name string
-	}
-	var list []due
-	for name, d := range r.domains {
-		if d.Transfer != nil && d.Transfer.Status == TrPending {
-			if at := d.Transfer.ReDate.Add(r.transferWindow); !now.Before(at) {
-				list = append(list, due{at, name})
+	guard := map[string]int{}
+	h := r.collectDueLocked(now)
+	for h.Len() > 0 {
+		ev := heap.Pop(h).(event) //nolint:errcheck // eventHeap holds only events
+		if ev.kind == evContactTransferDue {
+			r.contactTransferDueLocked(ev)
+			continue
+		}
+		d, ok := r.domains[ev.name]
+		if !ok {
+			continue
+		}
+		switch ev.kind {
+		case evContactTransferDue:
+			// handled before the domain lookup
+		case evTransferDue:
+			if d.Transfer == nil || d.Transfer.Status != TrPending || !d.Transfer.ReDate.Add(r.transferWindow).Equal(ev.at) {
+				continue
 			}
+			r.completeTransferLocked(d, TrServerApproved, ev.at, MsgTransferAutoApproved)
+			r.pushExDateIfDue(h, ev.name, now)
+		case evExDate:
+			r.handleExDateLocked(ev, h, now, guard)
+		case evRGP:
+			if d.RGP == nil || r.domainDeadline(d).After(ev.at) {
+				continue
+			}
+			lapse := d.RGP.Status == RGPPendingRestore
+			lapseDate := r.domainDeadline(d)
+			nd, _ := r.rgpStep(d, ev.at)
+			if lapse {
+				text := "Restore of domain " + d.Name + " failed."
+				if r.hasPollTemplate("restore") {
+					text = r.pollText("restore", text, map[string]string{"name": d.Name, "date": ymd(ev.at), "registrar": d.ClID, "result": "failed"})
+				}
+				r.pollTo(PollRestore, d.ClID, text, &PanView{Name: d.Name, Result: false, Date: lapseDate}, ev.at)
+			}
+			if nd == nil {
+				r.pollPurge(d, ev.at)
+				r.purgeDomainLocked(d)
+				continue
+			}
+			r.domains[ev.name] = nd
+			if at := maxTime(r.domainDeadline(nd), ev.at); !now.Before(at) {
+				heap.Push(h, event{at, evRGP, ev.name})
+			}
+		case evNonRGPPurge:
+			if d.RGP != nil || d.DeleteAt.IsZero() || d.DeleteAt.Add(r.deleteGrace).After(ev.at) {
+				continue
+			}
+			r.pollPurge(d, ev.at)
+			r.purgeDomainLocked(d)
 		}
 	}
-	slices.SortFunc(list, func(a, b due) int {
-		if c := a.at.Compare(b.at); c != 0 {
-			return c
-		}
-		return strings.Compare(a.name, b.name)
-	})
-	for _, x := range list {
-		r.completeTransferLocked(r.domains[x.name], TrServerApproved, x.at, MsgTransferAutoApproved)
+	r.scheduleNextEvent()
+}
+
+// purgeDomainLocked removes d. When the delete was started by expiry (serverDelete), subordinate hosts are
+// cleaned up (assumption A3): unreferenced ones are deleted, still-referenced ones lose their addresses so the
+// glue invariant holds. Caller holds r.mu.
+func (r *Registry) purgeDomainLocked(d *Domain) {
+	var subs []string
+	if d.serverDelete {
+		subs = r.subordinateHosts(d.Name)
 	}
-	r.scheduleNextTransfer()
+	r.unlinkDomain(d)
+	delete(r.domains, d.Name)
+	for _, hn := range subs {
+		h := r.hosts[hn]
+		if r.hostLinked(h) {
+			h.Addrs = nil
+		} else {
+			delete(r.hosts, hn)
+		}
+	}
 }
 
 // scheduleNextPurge recomputes r.nextPurge as the earliest domainDeadline (delete-grace purge or RGP transition). Caller holds r.mu.

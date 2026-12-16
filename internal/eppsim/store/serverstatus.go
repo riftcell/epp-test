@@ -48,5 +48,18 @@ func (r *Registry) changeServerStatus(domain, status string, set bool) error {
 	r.unlinkDomain(d)
 	r.domains[nd.Name] = nd
 	r.linkDomain(nd)
+	verb := " removed."
+	if set {
+		verb = " added."
+	}
+	text := "Status " + status + verb
+	if r.hasPollTemplate("status") {
+		action := "removed"
+		if set {
+			action = "added"
+		}
+		text = r.pollText("status", text, map[string]string{"name": nd.Name, "date": ymd(now), "registrar": nd.ClID, "status": status, "action": action})
+	}
+	r.pollTo(PollStatus, nd.ClID, text, nil, now)
 	return nil
 }

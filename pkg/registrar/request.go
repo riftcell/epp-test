@@ -14,6 +14,9 @@ type DomainCreateRequest struct {
 	Period int `mapstructure:"period"`
 	// Extensions holds registrar-specific extension parameters keyed by namespace URI.
 	Extensions map[string]any `mapstructure:"extensions"`
+	// SecDNS carries DS data to attach at create time. It is honoured only by
+	// SecDNSManager implementations; the DENIC RRI adapter ignores it.
+	SecDNS *SecDNSCreate `mapstructure:"secdns"`
 }
 
 // DomainUpdateRequest holds the parameters for a domain:update command.

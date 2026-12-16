@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/riftcell/epp-test/internal/eppsim"
+	"github.com/riftcell/epp-test/internal/eppsim/metrics"
 	"github.com/riftcell/epp-test/internal/eppsim/profile"
 	"github.com/riftcell/epp-test/internal/eppsim/seed"
 	"github.com/riftcell/epp-test/internal/eppsim/store"
@@ -32,6 +33,7 @@ type Controller interface {
 	SetServerStatus(registrar, domain, status string) error
 	ClearServerStatus(registrar, domain, status string) error
 	ProfileInfo() profile.Info
+	Metrics() []byte
 }
 
 var _ Controller = (*eppsim.Server)(nil)
@@ -61,6 +63,7 @@ func New(c Controller, o Options) http.Handler {
 	mux.Handle("POST /clock/advance", auth(o.Token, h.advance))
 	mux.Handle("POST /clock/set", auth(o.Token, h.setClock))
 	mux.Handle("GET /state", auth(o.Token, h.state))
+	mux.Handle("GET /metrics", auth(o.Token, h.metrics))
 	mux.Handle("GET /info", auth(o.Token, h.info))
 	mux.Handle("POST /poll/enqueue", auth(o.Token, h.enqueue))
 	mux.Handle("POST /status", auth(o.Token, h.status))
@@ -314,4 +317,13 @@ func (h *handler) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// metrics serves the Prometheus text exposition.
+func (h *handler) metrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", metrics.ContentType)
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(h.c.Metrics()); err != nil {
+		log.Printf("admin: write metrics: %v", err)
+	}
 }

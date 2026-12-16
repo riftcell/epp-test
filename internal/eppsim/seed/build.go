@@ -75,6 +75,7 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 			UpDate:   errs.date("contact", c.ID, "upDate", c.UpDate, start, time.Time{}),
 			AuthInfo: authOrGenerate(c.AuthInfo), Statuses: c.Statuses, Email: c.Email,
 			Voice: phone(c.Voice, c.VoiceExt), Fax: phone(c.Fax, c.FaxExt),
+			TrDate: errs.date("contact", c.ID, "trDate", c.TrDate, start, time.Time{}),
 		}
 		for _, p := range c.PostalInfo {
 			sc.Postal = append(sc.Postal, store.PostalInfo{
@@ -129,6 +130,20 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 				PDStart: errs.date("domain", d.Name, "rgp.pendingDeleteStart", d.RGP.PendingDeleteStart, start, time.Time{}),
 			}
 		}
+		for i, w := range d.Grace {
+			field := "grace[" + strconv.Itoa(i) + "]"
+			switch w.Type {
+			case store.RGPAddPeriod, store.RGPRenewPeriod, store.RGPAutoRenewPeriod, store.RGPTransferPeriod:
+			default:
+				errs.addf("domain", d.Name, field+".type", "%q must be addPeriod, renewPeriod, autoRenewPeriod or transferPeriod", w.Type)
+			}
+			if w.End == "" {
+				errs.addf("domain", d.Name, field+".end", "required")
+			}
+			sd.Grace = append(sd.Grace, store.GraceWindow{
+				Kind: w.Type, End: errs.date("domain", d.Name, field+".end", w.End, start, time.Time{}),
+			})
+		}
 		for _, c := range d.Contacts {
 			sd.Contacts = append(sd.Contacts, store.DomainContact{Type: c.Type, ID: c.ID})
 			if !contactIDs[c.ID] {
@@ -167,6 +182,12 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 			ReDate: errs.date("transfer", t.Domain, "reDate", t.ReDate, start, start),
 		})
 	}
+	for _, t := range s.ContactTransfers {
+		out.ContactTransfers = append(out.ContactTransfers, store.SnapContactTransfer{
+			Contact: t.Contact, ReID: t.To,
+			ReDate: errs.date("contactTransfer", t.Contact, "reDate", t.ReDate, start, start),
+		})
+	}
 	for i, m := range s.Messages {
 		key := "messages[" + strconv.Itoa(i) + "]"
 		sm := store.SnapMessage{
@@ -176,11 +197,14 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 		if m.Transfer != nil {
 			tr := m.Transfer
 			sm.Transfer = &store.TransferView{
-				Name: tr.Name, Status: tr.TrStatus, ReID: tr.ReID, AcID: tr.AcID,
+				Name: tr.Name, Status: tr.TrStatus, ReID: tr.ReID, AcID: tr.AcID, Contact: tr.Object == "contact",
 				ReDate: errs.date("message", key, "transfer.reDate", tr.ReDate, start, time.Time{}),
 				AcDate: errs.date("message", key, "transfer.acDate", tr.AcDate, start, time.Time{}),
 				ExDate: errs.date("message", key, "transfer.exDate", tr.ExDate, start, time.Time{}),
 			}
+		}
+		if p := m.Pan; p != nil {
+			sm.Pan = &store.PanView{Name: p.Name, Result: p.Result, Date: errs.date("message", key, "panData.date", p.Date, start, start)}
 		}
 		out.Messages = append(out.Messages, sm)
 	}

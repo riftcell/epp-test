@@ -189,6 +189,45 @@ Mock policies, all deliberate:
 
 To move through the lifecycle, advance the clock with the admin `/clock` endpoint or `SimServer.SetClock` / `Advance`.
 
+## Grace periods and expiry (opt-in)
+
+Everything in this section is off by default; with no lifecycle flag the mock behaves exactly as v1.3. Settings: `--grace` (needs `--rgp`), `--add-grace`, `--renew-grace`, `--autorenew-grace`, `--transfer-grace`, `--exdate-mode off|autorenew|expire` and `--transfer-lock`; see [config-reference.md](config-reference.md). All of it runs on the virtual clock and applies to the stateful mode only.
+
+With `--grace`, a create opens an `addPeriod` (default 5d), an explicit renew a `renewPeriod` (5d), an auto-renew an `autoRenewPeriod` (45d) and a completed transfer a `transferPeriod` (5d). A duration of `0` means that default. The window shows in domain info as one `rgp:rgpStatus` element per active window, in the fixed order add, renew, autoRenew, transfer. With one window the output is a single element; with several, `rgpStatus` repeats (assumption A2; an RFC 3915 client must accept repeats). A delete-side status (`redemptionPeriod`, `pendingDelete`) replaces the grace statuses.
+
+### Mock policy: transition table
+
+RFC 3915 leaves the operations allowed in each period and the period lengths to registry policy ("matter of registry operational policy"). The table below is mock policy, not RFC text, and is the behaviour you can rely on or ask to change.
+
+| Active window | delete | explicit renew | transfer request | transfer completes | restore | clock passes End |
+|---|---|---|---|---|---|---|
+| addPeriod | purged immediately (1000), later info 2303; delete prohibitions and subordinate hosts (2305) still apply first | allowed, opens renewPeriod (coexists) | allowed unless the transfer lock refuses | opens transferPeriod (coexists) | not applicable (not pendingDelete): 2304 | window dropped |
+| renewPeriod | normal delete path (RGP redemption when on); exDate is not rolled back; windows cleared | allowed, End extended | allowed | opens transferPeriod | not applicable | dropped |
+| autoRenewPeriod | same as renewPeriod | allowed; `curExpDate` must equal the already rolled exDate | allowed | opens transferPeriod | not applicable | dropped |
+| transferPeriod | same | allowed | allowed | replaces the window | not applicable | dropped |
+| none | v1.3 | v1.3 | v1.3 | opens transferPeriod | v1.3 | - |
+
+### Transfer lock
+
+`--transfer-lock 60d` refuses a transfer request with 2304 and a reason such as `domain is within 60 days of registration/transfer`. The lock runs from the later of crDate and trDate, so a freshly transferred domain is locked again. It lifts the moment the virtual clock passes the anchor plus the lock. Prohibition checks (`clientTransferProhibited` and the like) run first; the lock check follows them.
+
+### Expiry modes
+
+`--exdate-mode autorenew`: when the clock passes exDate the server adds 12 months (stamped with the exDate event time, not the time of the next command), sets `upDate`, opens an `autoRenewPeriod` with `--grace`, and chains if the clock jumped several years. A loop guard stops at 1000 renewals per domain per command and logs once; the next command continues, so a guarded jump differs from small steps. Because exDate changed, a client that renews with the old `curExpDate` gets 2306. That is realistic; re-run `info` first.
+
+`--exdate-mode expire`: the server deletes the domain at exDate: RGP redemption with `--rgp`, `pendingDelete` with `--delete-grace`, otherwise an immediate purge.
+
+- Delete prohibitions (`clientDeleteProhibited`, `serverDeleteProhibited`) are ignored and removed on expiry, and the 2305 subordinate-host check does not apply (registry-initiated).
+- Host policy (assumption A3): subordinate hosts of the purged domain that no other domain references are deleted; still-referenced ones lose their addresses (they become external hosts).
+- A pending transfer is closed first with `trStatus serverCancelled` (assumption A6).
+- A restore in expire mode rolls exDate forward in 12-month steps until it is after the clock, so the restored domain does not expire again at once.
+- Server actions leave `upID` unchanged and set `upDate` to the event time (assumption A5).
+- Server-initiated deletes are not carried through a seed: a seeded `pendingDelete` domain purges with the normal (client-delete) host policy.
+
+Calling `Advance`/`AdvanceBy`/`SetClock` settles all due events when a lifecycle option is on (assumption A1); with every option off, State after Advance is unchanged. Moving the clock in one jump or in many steps gives the same state and the same poll messages.
+
+Working assumptions A1 to A7 are recorded in [TODO.md](TODO.md) for review. A7: a grace duration of `0` means the ICANN-style default while `--grace` is on; negative values are rejected.
+
 ## Seeding
 
 ```yaml
@@ -235,3 +274,77 @@ sim := epp.NewSimServer(t,
 // ... delete over EPP (1001), then:
 _, err := sim.Advance(72 * time.Hour) // redemption and pendingDelete elapse
 ```
+
+The library transfer window default differs from the CLI; see "Library vs CLI transfer window" in [config-reference.md](config-reference.md).
+
+## Go client usage
+
+The Go client (`GenericEPPAdapter` and the internetx, nicat and eurid wrappers) can drive both extensions. They are optional interfaces, so the `registrar.Registrar` interface is unchanged and registrars without the extensions (DENIC/RRI) simply do not implement them.
+
+### Opting in at login
+
+Declare the extension URIs in the registrar config:
+
+```yaml
+registrars:
+  internetx:
+    extensions:
+      - urn:ietf:params:xml:ns:secDNS-1.1
+      - urn:ietf:params:xml:ns:rgp-1.0
+```
+
+A URI is sent in the login `svcExtension` only when it is declared here and the server greeting also advertises it. Without the opt-in, login is byte-identical to earlier releases. Calling a secDNS or RGP operation without the extension negotiated fails fast with `registrar.ErrUnsupported` before any frame is sent.
+
+### DS data (DS only, no keyData)
+
+```go
+create := registrar.DomainCreateRequest{
+    Name: "example.com", Registrant: "con1", Period: 1,
+    SecDNS: &registrar.SecDNSCreate{
+        MaxSigLife: 604800,
+        DS: []registrar.DSData{{KeyTag: 12345, Alg: 13, DigestType: 1,
+            Digest: "49FD46E6C4B45C55D4AC49FD46E6C4B45C55D4AC"}},
+    },
+}
+
+if m, ok := reg.(registrar.SecDNSManager); ok {
+    _, err := m.UpdateSecDNS(ctx, registrar.SecDNSUpdate{
+        Name: "example.com",
+        Add:  []registrar.DSData{{KeyTag: 54321, Alg: 8, DigestType: 2, Digest: "..."}},
+        Rem:  []registrar.DSData{{KeyTag: 12345, Alg: 13, DigestType: 1, Digest: "..."}},
+    })
+    _ = err
+}
+
+info, _ := reg.InfoDomain(ctx, "example.com")
+// info.SecDNS (MaxSigLife, DS) and info.RGPStatus ([]string) are filled when the response carries them.
+```
+
+`SecDNSUpdate` also has `RemAll`, `MaxSigLife` and `Urgent`. The digest length must match the digest type (40, 64 or 96 hex characters); invalid DS data returns an EPP 2005 error without sending anything.
+
+### RGP restore
+
+```go
+if r, ok := reg.(registrar.RGPRestorer); ok {
+    _, _ = r.RestoreRequest(ctx, "example.com")
+    _, _ = r.RestoreReport(ctx, "example.com", registrar.RestoreReport{
+        PreData: "...", PostData: "...",
+        DelTime: deleteTime, ResReason: "Registrant error.",
+    })
+}
+```
+
+`PreData`, `PostData`, `DelTime` and `ResReason` must be supplied. `ResTime` defaults to now (UTC) and the two `Statements` default to the RFC 3915 wording.
+
+### YAML scenarios
+
+`create_domain` accepts a `secdns:` block (`max_sig_life`, `ds`). Two new ops:
+
+- `secdns_domain`: `name`, `add`, `rem`, `rem_all`, `max_sig_life`, `urgent`. DS entries use `key_tag`, `alg`, `digest_type`, `digest`. Always quote digests, otherwise YAML reads an all-digit hex string as a number.
+- `restore_domain`: `name`, `op` (`request` or `report`) and for reports `pre_data`, `post_data`, `del_time`, `res_time` (RFC 3339), `res_reason`, `statement1`, `statement2`, `other`.
+
+`expect.fields` accepts dotted paths into results, for example `SecDNS.MaxSigLife`, `SecDNS.DS.0.KeyTag` and `RGPStatus.0`. Use `SecDNS: null` to assert that no DS data remains.
+
+A registrar that does not implement the interfaces (DENIC/RRI, or a registrar without the extension) makes the step fail with "does not support this operation". Declare `expect: {unsupported: true}` on the step to tolerate that. `unsupported` cannot be combined with `code`, `codes` or `fields`.
+
+See `scenarios/conformance/secdns_lifecycle.yaml` and `rgp_restore.yaml`; they run against the stateful sim (the second one with `WithRGP(true)`).

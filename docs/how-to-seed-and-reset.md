@@ -89,6 +89,19 @@ Defaults: `crDate` is the clock start; `exDate` is `crDate` plus one year; a tra
 
 Domains can also carry `dsData` (keyTag, alg, digestType, digest), `maxSigLife` and an `rgp` block (`status`, `resTime`, `pendingDeleteStart`, with `deleteAt` as the delete time). See [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#seeding) for the rules.
 
+### Lifecycle keys
+
+These optional keys carry the Phase 21 lifecycle state. Each needs the matching mode on the server, otherwise the seed fails validation.
+
+| Where | Key | Needs | Meaning |
+|---|---|---|---|
+| `domains` | `grace` | `--rgp --grace` | List of `{type, end}` windows (`addPeriod`, `renewPeriod`, `autoRenewPeriod`, `transferPeriod`), one per type, not on a `pendingDelete` domain. `end` uses the seed date grammar. |
+| `contacts` | `trDate` | `--contact-transfer` | Date of the last completed contact transfer; shown in `contact:info`. |
+| top level | `contactTransfers` | `--contact-transfer` | Pending contact transfers: `{contact, to, reDate}`, the mirror of `transfers`. |
+| `messages` | `panData` | none | `{name, result, date}` renders `domain:panData` instead of plain text. For a contact transfer message use `transfer.object: contact`. |
+
+Derivation: with `--grace` and no `grace` key on a domain, an addPeriod is derived as crDate + add grace and a transferPeriod as trDate + transfer grace, in each case only while still in the future. renewPeriod and autoRenewPeriod are never derived. A domain whose exDate is already in the past is not changed at load; the first command replays its autorenew or expiry with the true event times, so it behaves the same as if the clock had run. `/state` export omits grace windows that have ended and writes pending contact transfers as `contactTransfers`, so exports load back as seeds. A server-initiated delete flag is not exported (see [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#grace-periods-and-expiry-opt-in)).
+
 ## Dates and offsets
 
 A date is an absolute RFC 3339 instant, a plain `YYYY-MM-DD`, or a signed offset from the clock START (`--clock-start`), never from the wall clock "now". Unsigned relative values such as `30d` are rejected.
@@ -278,6 +291,9 @@ domains:
 | `WithPollPiggyback()` | off |
 | `WithServedTLDs(zones...)` | all |
 | `WithIdleTimeout(d)` | 30s |
+
+**Library vs CLI transfer window.** The library default is 0: `eppsim.Config.TransferWindow` and `NewSimServer` leave a transfer pending until it is approved or rejected (the `nicat` profile completes immediately). The CLI `-transfer-window` default is 15s. The constants `eppsim.DefaultTransferWindow` and `epp.DefaultTransferWindow` (15s) let library users match the CLI with `epp.WithTransferWindow(epp.DefaultTransferWindow)`. `NewSimServer` with `WithReplayStrict` fails the test when no `WithReplayFile` source is given, like the CLI.
+
 | `WithFaultProfile(p)` | none |
 | `WithAdmin(token)` | no admin listener (see `AdminURL()`) |
 

@@ -61,6 +61,9 @@ type GenericEPPAdapter struct {
 	// renew (RFC 5731 section 3.2.3). Guarded by mu (held inside withConn).
 	exDates map[string]string
 
+	// now is the clock used for RGP report defaults; nil means time.Now.
+	now func() time.Time
+
 	// Build hooks: registrar-specific constructors set these to inject extension XML.
 	// The generic adapter nil-checks before calling — nil hooks are no-ops (D-01, REG-01).
 	OnBuildDomainCreate  BuildDomainCreateHook
@@ -397,6 +400,13 @@ func (a *GenericEPPAdapter) InfoDomain(ctx context.Context, name string) (regist
 
 		a.rememberExDate(name, infData.ExDate)
 
+		sec, rgp, _, perr := parseResponseExtension(envResp.Response.Extension)
+		if perr != nil {
+			return fmt.Errorf("epp: domain:info: parse extension: %w", perr)
+		}
+		result.SecDNS = sec
+		result.RGPStatus = rgp
+
 		// Call the parse hook if set (D-01 nil-safe).
 		if a.OnParseDomainInfo != nil {
 			a.OnParseDomainInfo(envResp.Response.ResData.Inner, &result)
@@ -419,6 +429,14 @@ func (a *GenericEPPAdapter) CreateDomain(ctx context.Context, req registrar.Doma
 	if authErr := registrar.ValidateAuthInfo(req.AuthInfo); authErr != nil {
 		return registrar.DomainResult{}, authErr //nolint:wrapcheck // *EPPError{Code:2005} carries full context; wrapping would obscure the type
 	}
+	if req.SecDNS != nil {
+		if err := req.SecDNS.Validate(); err != nil {
+			return registrar.DomainResult{}, err //nolint:wrapcheck // *EPPError{Code:2005} carries full context
+		}
+		if err := a.requireExt(registrar.SecDNSNS); err != nil {
+			return registrar.DomainResult{}, err //nolint:wrapcheck // wraps registrar.ErrUnsupported with actionable text
+		}
+	}
 	var result registrar.DomainResult
 
 	err = a.withConn(ctx, func(conn net.Conn) error {
@@ -435,14 +453,27 @@ func (a *GenericEPPAdapter) CreateDomain(ctx context.Context, req registrar.Doma
 		}
 
 		// Build extension bytes if the hook is set (D-01 nil-safe).
+		// Hook output first, then secDNS:create, all in one epp:extension.
+		// extFn stays nil when neither is set (v1.3 byte identity).
 		var extFn func(*nbioxml.Encoder)
-		if a.OnBuildDomainCreate != nil {
-			extFn = func(e *nbioxml.Encoder) { a.OnBuildDomainCreate(req, e) }
+		var secErr error
+		if a.OnBuildDomainCreate != nil || req.SecDNS != nil {
+			extFn = func(e *nbioxml.Encoder) {
+				if a.OnBuildDomainCreate != nil {
+					a.OnBuildDomainCreate(req, e)
+				}
+				if req.SecDNS != nil {
+					secErr = e.Encode(secdnsCreateXML(req.SecDNS))
+				}
+			}
 		}
 
 		extBytes, err := buildExtensionBytes(extFn)
 		if err != nil {
 			return fmt.Errorf("epp: domain:create: build extension: %w", err)
+		}
+		if secErr != nil {
+			return fmt.Errorf("epp: domain:create: secDNS: %w", secErr)
 		}
 
 		eppCmd := &eppxml.EPPCommand{

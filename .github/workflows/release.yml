@@ -1,0 +1,280 @@
+# Single publisher. Pushing a version tag is the approval (D-09): there is no manual gate.
+# Stable tags (vX.Y.Z) publish the image, move latest, push the testcontainers module tag,
+# create the GitHub release and sync the Docker Hub overview. rc tags (vX.Y.Z-rc.N) publish
+# only the version-tagged image: they never move latest, never push a module tag and only
+# read the overview back (D-01..D-03).
+# To finish a half-done release use "Re-run failed jobs", or
+#   gh workflow run release.yml --ref vX.Y.Z
+# The dispatch must run from the TAG ref because the `release` environment is restricted to
+# v* tags; a branch dispatch is rejected. Every stage checks remote state first and skips
+# when already done (D-10). One-time setup lives in RELEASING.md.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
+  workflow_dispatch:
+    inputs:
+      overview_write:
+        description: "Write the Docker Hub overview even on an rc tag (manual proof of the write path)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# The publish- prefix must differ from ci.yml's ci- group: a called workflow shares
+# github.workflow and github.ref with its caller, so equal groups would deadlock.
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.info.outputs.tag }}
+      version: ${{ steps.info.outputs.version }}
+      base: ${{ steps.info.outputs.base }}
+      is_rc: ${{ steps.info.outputs.is_rc }}
+      module_tag: ${{ steps.info.outputs.module_tag }}
+      module_version: ${{ steps.info.outputs.module_version }}
+      image: ${{ steps.img.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Require a tag ref
+        run: |
+          if [ "$GITHUB_REF_TYPE" != tag ]; then
+            echo "release.yml must run from a v* tag ref (use: gh workflow run release.yml --ref vX.Y.Z)"
+            exit 1
+          fi
+      - name: Tag commit must be on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$(git rev-parse HEAD)" origin/main || { echo "tag commit is not on main"; exit 1; }
+      - name: Resolve release info
+        id: info
+        run: scripts/release-info.sh --notes-file "$RUNNER_TEMP/notes.md" "$GITHUB_REF_NAME"
+      - name: Image name
+        id: img
+        run: echo "image=$(make -s print-image)" >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: [resolve]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: [resolve, checks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    outputs:
+      digest: ${{ steps.out.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Is the version tag already published?
+        id: probe
+        env:
+          IMAGE: ${{ needs.resolve.outputs.image }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:v$VERSION" --format '{{.Manifest.Digest}}' 2>/dev/null || true)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      # Only the version tag is pushed here, never the moving tag (D-01). An already
+      # published tag is never rebuilt or re-pushed (D-10); verify is the gate for it.
+      - name: Build and push
+        id: build
+        if: steps.probe.outputs.digest == ''
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: mock-servers
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ needs.resolve.outputs.version }}
+          tags: ${{ needs.resolve.outputs.image }}:v${{ needs.resolve.outputs.version }}
+          push: true
+          provenance: false
+          sbom: false
+      - name: Record digest
+        id: out
+        env:
+          DIGEST: ${{ steps.probe.outputs.digest || steps.build.outputs.digest }}
+        run: |
+          if [ -z "$DIGEST" ]; then
+            echo "no image digest available"
+            exit 1
+          fi
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  # No environment and no login: anonymous pulls prove the image is publicly available.
+  verify:
+    needs: [resolve, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      IMAGE: ${{ needs.resolve.outputs.image }}
+      VERSION: ${{ needs.resolve.outputs.version }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-qemu-action@v4
+      - name: Pull by digest
+        run: docker pull "$IMAGE@$DIGEST"
+      - name: Version and label
+        run: |
+          test "$(docker run --rm "$IMAGE@$DIGEST" --version)" = "mock-epp-server $VERSION"
+          test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE@$DIGEST")" = "$VERSION"
+      - name: Both platforms present
+        run: |
+          platforms=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"')
+          echo "$platforms"
+          echo "$platforms" | grep -qx 'linux/amd64'
+          echo "$platforms" | grep -qx 'linux/arm64'
+      - name: arm64 binary runs
+        run: |
+          test "$(docker run --rm --platform linux/arm64 "$IMAGE@$DIGEST" --version)" = "mock-epp-server $VERSION"
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Smoke (stateful)
+        run: scripts/smoke-image.sh "$IMAGE@$DIGEST" stateful
+      - name: Smoke (stateless)
+        run: scripts/smoke-image.sh "$IMAGE@$DIGEST" stateless
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: testcontainers/eppmock/go.mod
+      # Testcontainers does not pull an image present locally, so the explicit pull
+      # plus tag makes the suite test the published bits.
+      - name: Testcontainers against the published image
+        env:
+          EPPMOCK_IMAGE: ${{ needs.resolve.outputs.image }}:v${{ needs.resolve.outputs.version }}
+        run: |
+          docker tag "$IMAGE@$DIGEST" "$IMAGE:v$VERSION"
+          make test-testcontainers
+
+  # The moving tag is only ever moved here, after verify, never by the build (D-01, REL-06).
+  promote:
+    needs: [resolve, publish, verify]
+    if: needs.resolve.outputs.is_rc == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    env:
+      IMAGE: ${{ needs.resolve.outputs.image }}
+      DIGEST: ${{ needs.publish.outputs.digest }}
+    steps:
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Move latest to the verified digest
+        run: |
+          current=$(docker buildx imagetools inspect "$IMAGE:latest" --format '{{.Manifest.Digest}}' 2>/dev/null || true)
+          if [ "$current" = "$DIGEST" ]; then
+            echo "latest already at $DIGEST"
+          else
+            docker buildx imagetools create -t "$IMAGE:latest" "$IMAGE@$DIGEST"
+          fi
+
+  # Not run on rc: a Go proxy entry is permanent (D-02). Pushes made with GITHUB_TOKEN
+  # do not start new workflow runs.
+  module-tag:
+    needs: [resolve, verify, promote]
+    if: needs.resolve.outputs.is_rc == 'false' && needs.promote.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      MOD_TAG: ${{ needs.resolve.outputs.module_tag }}
+      MODULE_VERSION: ${{ needs.resolve.outputs.module_version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Push module tag
+        run: |
+          sha=$(git rev-parse HEAD)
+          existing=$(git ls-remote --tags origin "refs/tags/$MOD_TAG^{}" | cut -f1)
+          if [ -z "$existing" ]; then
+            existing=$(git ls-remote --tags origin "refs/tags/$MOD_TAG" | cut -f1)
+          fi
+          if [ -n "$existing" ]; then
+            if [ "$existing" != "$sha" ]; then
+              echo "module tag $MOD_TAG exists at $existing, not $sha"
+              exit 1
+            fi
+            echo "::notice::module tag $MOD_TAG already at $sha"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$MOD_TAG" -m "testcontainers/eppmock v$MODULE_VERSION" "$sha"
+          git push origin "$MOD_TAG"
+
+  gh-release:
+    needs: [resolve, verify, promote, module-tag]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.promote.result) && contains(fromJSON('["success","skipped"]'), needs.module-tag.result) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.resolve.outputs.tag }}
+      IS_RC: ${{ needs.resolve.outputs.is_rc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Extract release notes
+        run: scripts/release-info.sh --notes-file "$RUNNER_TEMP/notes.md" "$GITHUB_REF_NAME"
+      - name: Create GitHub release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists"
+          else
+            args=(--title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag)
+            if [ "$IS_RC" = true ]; then
+              args+=(--prerelease)
+            fi
+            gh release create "$TAG" "${args[@]}"
+          fi
+
+  # rc = read-back-only (authenticate, size check, report diff, no write) per D-03. The
+  # repo comes from the Makefile IMAGE (the v1.3.0 overview went to the wrong repo).
+  overview:
+    needs: [resolve, verify, promote, module-tag, gh-release]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.promote.result) && contains(fromJSON('["success","skipped"]'), needs.module-tag.result) && needs.gh-release.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sync or read back the Docker Hub overview
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          IS_RC: ${{ needs.resolve.outputs.is_rc }}
+          OVERVIEW_WRITE: ${{ inputs.overview_write }}
+        run: |
+          if [ "$IS_RC" = "false" ] || [ "$OVERVIEW_WRITE" = "true" ]; then
+            mode=sync
+          else
+            mode=readback
+          fi
+          scripts/dockerhub-overview.sh "$mode" --repo "$(make -s print-image)"

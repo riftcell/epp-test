@@ -150,3 +150,34 @@ func TestRunProxyWiring(t *testing.T) {
 		assert.False(t, strings.Contains(logs.String(), p), "log leaks %s", p)
 	}
 }
+
+func TestValidateProxySimFlags(t *testing.T) {
+	f := okProxy()
+	f.SimFlagsSet = []string{"state-scope", "clock"}
+	err := validateProxy(f)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "--state-scope")
+	assert.Contains(t, err.Error(), "--clock")
+
+	f.SimFlagsSet = nil
+	assert.NoError(t, validateProxy(f))
+}
+
+func TestSimFlagsSet(t *testing.T) {
+	got := simFlagsSet(map[string]bool{"clock": true, "state-scope": true, "san": true, "addr": true, "record": true})
+	assert.Equal(t, []string{"state-scope", "clock"}, got)
+	assert.Empty(t, simFlagsSet(map[string]bool{"san": true}))
+}
+
+func TestProxyEnvWarnings(t *testing.T) {
+	env := map[string]string{"EPP_MOCK_STATE_SCOPE": "registrar", "EPP_MOCK_ADMIN_TOKEN": "x"}
+	getenv := func(k string) string { return env[k] }
+	w := proxyEnvWarnings(getenv, nil)
+	require.Len(t, w, 2)
+	assert.Contains(t, strings.Join(w, "\n"), "EPP_MOCK_STATE_SCOPE")
+	assert.Len(t, proxyEnvWarnings(getenv, map[string]bool{"state-scope": true}), 1)
+
+	env = map[string]string{"EPP_MOCK_SAN": "a", "EPP_MOCK_ADDR": "b", "EPP_MOCK_RECORD": "c", "EPP_MOCK_REDACT": "d",
+		"EPP_MOCK_UPSTREAM": "e", "EPP_MOCK_MAX_FRAME": "1", "EPP_MOCK_IDLE_TIMEOUT": "1s"}
+	assert.Empty(t, proxyEnvWarnings(getenv, nil))
+}

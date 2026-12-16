@@ -96,9 +96,21 @@ func (r *Registry) RestoreReport(clID, name string) (DomainView, error) {
 	nd := cloneDomain(d)
 	nd.RGP = nil
 	nd.DeleteAt = time.Time{}
+	nd.serverDelete = false
+	if r.exMode == ExDateExpire {
+		// An expired domain restored with its exDate still in the past would expire again at once; roll it forward.
+		for !nd.ExDate.After(now) {
+			nd.ExDate = AddMonths(nd.ExDate, 12)
+		}
+	}
 	nd.Statuses = slices.DeleteFunc(nd.Statuses, func(s string) bool { return s == "pendingDelete" })
 	nd.UpID, nd.UpDate = clID, now
 	r.domains[nd.Name] = nd
+	text := "Domain " + nd.Name + " restored."
+	if r.hasPollTemplate("restore") {
+		text = r.pollText("restore", text, map[string]string{"name": nd.Name, "date": ymd(now), "registrar": nd.ClID, "result": "restored"})
+	}
+	r.pollTo(PollRestore, nd.ClID, text, &PanView{Name: nd.Name, Result: true, Date: now}, now)
 	r.scheduleNextPurge()
 	return r.view(nd), nil
 }
@@ -124,44 +136,33 @@ func (r *Registry) domainDeadline(d *Domain) time.Time {
 	return d.DeleteAt.Add(r.deleteGrace)
 }
 
-// advanceRGPLocked applies every RGP transition of d due at or before now, in event-time order, using event
-// times (never now) as anchors so results do not depend on when the lazy hook fires. It returns the
-// replacement domain (nil when purged) and whether anything changed. Caller holds r.mu (write).
-func (r *Registry) advanceRGPLocked(d *Domain, now time.Time) (nd *Domain, changed bool) {
+// rgpTransition records one RGP step: the event time and the state entered ("" when purged).
+type rgpTransition struct {
+	at time.Time
+	to string // RGPRedemptionPeriod | RGPPendingDelete | RGPPurge
+}
+
+// RGPPurge is the pseudo-state reported when a pendingDelete domain is purged.
+const RGPPurge = "purge"
+
+// rgpStep applies exactly one RGP transition of d at event time at (never now). It returns the replacement
+// domain (nil when purged) and the transition. Caller holds r.mu (write).
+func (r *Registry) rgpStep(d *Domain, at time.Time) (*Domain, rgpTransition) {
 	cur := *d.RGP
-	last := d.DeleteAt
-loop:
-	for {
-		switch cur.Status {
-		case RGPRedemptionPeriod:
-			end := d.DeleteAt.Add(r.rgpRedemption)
-			if now.Before(end) {
-				break loop
-			}
-			cur = RGPState{Status: RGPPendingDelete, PDStart: maxTime(end, last)}
-			last = cur.PDStart
-		case RGPPendingRestore:
-			dl := cur.ResTime.Add(r.rgpPendingRestore)
-			if now.Before(dl) {
-				break loop
-			}
-			cur = RGPState{Status: RGPRedemptionPeriod}
-			last = dl
-		case RGPPendingDelete:
-			if now.Before(cur.PDStart.Add(r.rgpPendingDelete)) {
-				break loop
-			}
-			return nil, true
-		default:
-			break loop
-		}
+	var tr rgpTransition
+	switch cur.Status {
+	case RGPRedemptionPeriod:
+		cur = RGPState{Status: RGPPendingDelete, PDStart: at}
+		tr = rgpTransition{at, RGPPendingDelete}
+	case RGPPendingRestore:
+		cur = RGPState{Status: RGPRedemptionPeriod}
+		tr = rgpTransition{at, RGPRedemptionPeriod}
+	default:
+		return nil, rgpTransition{at, RGPPurge}
 	}
-	if cur == *d.RGP {
-		return d, false
-	}
-	nd = cloneDomain(d)
+	nd := cloneDomain(d)
 	nd.RGP = &cur
-	return nd, true
+	return nd, tr
 }
 
 func maxTime(a, b time.Time) time.Time {

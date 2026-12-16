@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# Local release orchestration for epp-mock, following RELEASING.md order.
-# Usage: scripts/release.sh [--dry-run] [--yes] VERSION
+# Release orchestration for epp-mock. Default: preflight, push the app tag, follow the
+# release.yml run. --local: full local publish (RELEASING.md order).
+# Usage: scripts/release.sh [--dry-run] [--yes] [--local] VERSION
 set -euo pipefail
 
-IMAGE="riftcell/epp-mock"
 DRY_RUN=0
+LOCAL=0
 ASSUME_YES=0
 VERSION=""
 
 usage() {
-  echo "usage: scripts/release.sh [--dry-run] [--yes] VERSION" >&2
+  echo "usage: scripts/release.sh [--dry-run] [--yes] [--local] VERSION" >&2
   exit 2
 }
 
@@ -48,6 +49,7 @@ for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --yes) ASSUME_YES=1 ;;
+    --local) LOCAL=1 ;;
     -*) echo "release: unknown flag: $arg" >&2; usage ;;
     *)
       [ -z "$VERSION" ] || usage
@@ -62,8 +64,8 @@ cd "$ROOT"
 
 # --- preflight -------------------------------------------------------------
 
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "VERSION must look like 1.2.3 (no leading v), got: $VERSION"
-V="$VERSION"
+IMAGE=$(make -s print-image 2>/dev/null) || die "could not read IMAGE: make -s print-image failed"
+[ -n "$IMAGE" ] || die "could not read IMAGE: make -s print-image printed nothing"
 
 branch=$(git rev-parse --abbrev-ref HEAD)
 [ "$branch" = "main" ] || die "must release from branch main, currently on $branch"
@@ -75,32 +77,20 @@ local_main=$(git rev-parse main)
 remote_main=$(git rev-parse origin/main 2>/dev/null) || die "origin/main not found"
 [ "$local_main" = "$remote_main" ] || die "main ($local_main) does not match origin/main ($remote_main)"
 
-VERSION_FILE_NO_SPACE=""
-[ -f VERSION ] || die "VERSION file missing"
-VERSION_FILE_NO_SPACE=$(tr -d '[:space:]' <VERSION)
+info=$(scripts/release-info.sh "$VERSION") || exit 1
+info_get() { printf '%s\n' "$info" | sed -n "s/^$1=//p" | head -n 1; }
+V=$(info_get version)
+BASE=$(info_get base)
+IS_RC=$(info_get is_rc)
+MODULE=$(info_get module_version)
+MOD_TAG=$(info_get module_tag)
+if [ -z "$V" ] || [ -z "$BASE" ]; then die "release-info returned no version"; fi
 
-VERSION_GO="testcontainers/eppmock/version.go"
-[ -f "$VERSION_GO" ] || die "$VERSION_GO missing"
-parse_const() {
-  sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$VERSION_GO" | head -n 1
-}
-RELEASE_CONST=$(parse_const ReleaseVersion)
-MODULE=$(parse_const ModuleVersion)
-[ -n "$RELEASE_CONST" ] || die "could not parse ReleaseVersion from $VERSION_GO"
-[ -n "$MODULE" ] || die "could not parse ModuleVersion from $VERSION_GO"
-
-[ "$VERSION_FILE_NO_SPACE" = "$V" ] || die "VERSION file is $VERSION_FILE_NO_SPACE, expected $V"
-[ "$RELEASE_CONST" = "$V" ] || die "ReleaseVersion in $VERSION_GO is $RELEASE_CONST, expected $V"
-
-ver_re=${V//./\\.}
-grep -Eq "^## v${ver_re} - [0-9]{4}-[0-9]{2}-[0-9]{2}\$" CHANGELOG.md ||
-  die "CHANGELOG.md has no dated '## v$V - YYYY-MM-DD' heading (unreleased or missing date)"
-
-NOTES="docs/release-notes/v$V.md"
-[ -f "$NOTES" ] || die "release notes missing: $NOTES"
+if [ "$LOCAL" -eq 1 ] && [ "$IS_RC" = "true" ]; then
+  die "--local refuses pre-release versions: use the workflow (make release VERSION=$V)"
+fi
 
 APP_TAG="v$V"
-MOD_TAG="testcontainers/eppmock/v$MODULE"
 HEAD_SHA=$(git rev-parse HEAD)
 
 # tag_state TAG: sets LOCAL_EXISTS and REMOTE_AT_HEAD, dies if the tag is elsewhere.
@@ -125,29 +115,111 @@ tag_state() {
 tag_state "$APP_TAG"
 APP_LOCAL=$LOCAL_EXISTS
 APP_DONE=$REMOTE_AT_HEAD
-tag_state "$MOD_TAG"
-MOD_LOCAL=$LOCAL_EXISTS
-MOD_DONE=$REMOTE_AT_HEAD
+MOD_LOCAL=0
+MOD_DONE=0
+if [ "$LOCAL" -eq 1 ]; then
+  tag_state "$MOD_TAG"
+  MOD_LOCAL=$LOCAL_EXISTS
+  MOD_DONE=$REMOTE_AT_HEAD
 
-command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
-docker info >/dev/null 2>&1 || die "docker daemon not reachable"
+  command -v docker >/dev/null 2>&1 || die "docker not found in PATH"
+  docker info >/dev/null 2>&1 || die "docker daemon not reachable"
 
-if [ "$DRY_RUN" -eq 0 ]; then
-  docker_cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
-  if [ -f "$docker_cfg" ] && grep -Eq 'index\.docker\.io|"credsStore"|"credHelpers"' "$docker_cfg"; then
-    :
-  else
-    echo "warning: could not determine docker login state; push will fail if not logged in" >&2
+  if [ "$DRY_RUN" -eq 0 ]; then
+    if [ -z "${DOCKERHUB_USERNAME:-}" ] || [ -z "${DOCKERHUB_TOKEN:-}" ]; then
+      die "--local needs DOCKERHUB_USERNAME and DOCKERHUB_TOKEN to sync the Docker Hub overview"
+    fi
+    docker_cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+    if [ -f "$docker_cfg" ] && grep -Eq 'index\.docker\.io|"credsStore"|"credHelpers"' "$docker_cfg"; then
+      :
+    else
+      echo "warning: could not determine docker login state; push will fail if not logged in" >&2
+    fi
   fi
 fi
 
 echo "Preflight OK"
 echo "  version:     $V"
-echo "  app tag:     $APP_TAG$([ "$APP_DONE" -eq 1 ] && echo ' (already on origin at HEAD: step a skipped)')"
-echo "  module tag:  $MOD_TAG$([ "$MOD_DONE" -eq 1 ] && echo ' (already on origin at HEAD: step e skipped)')"
+echo "  app tag:     $APP_TAG$([ "$APP_DONE" -eq 1 ] && echo ' (already on origin at HEAD: tag step skipped)')"
+if [ "$LOCAL" -eq 1 ]; then
+  echo "  module tag:  $MOD_TAG$([ "$MOD_DONE" -eq 1 ] && echo ' (already on origin at HEAD: step e skipped)')"
+  echo "  mode:        local publish"
+else
+  echo "  mode:        workflow (tag push + watch)"
+fi
 [ "$DRY_RUN" -eq 1 ] && echo "  mode:        dry run"
 
-# --- steps -----------------------------------------------------------------
+# --- helpers ---------------------------------------------------------------
+
+repo_slug() {
+  local origin_url slug=""
+  origin_url=$(git config --get remote.origin.url 2>/dev/null || true)
+  case "$origin_url" in
+    git@github.com:*) slug="${origin_url#git@github.com:}" ;;
+    https://github.com/*) slug="${origin_url#https://github.com/}" ;;
+  esac
+  printf '%s' "${slug%.git}"
+}
+
+actions_url() {
+  local slug
+  slug=$(repo_slug)
+  if [ -n "$slug" ]; then
+    echo "https://github.com/$slug/actions/workflows/release.yml"
+  else
+    echo "the Actions page of your repository (release.yml)"
+  fi
+}
+
+# find_run: print the id of the release.yml run for APP_TAG at HEAD_SHA (never just "the latest").
+find_run() {
+  local waited=0 wait_max="${RELEASE_RUN_WAIT:-60}" interval="${RELEASE_POLL_INTERVAL:-3}" id=""
+  while :; do
+    id=$(gh run list --workflow release.yml --branch "$APP_TAG" --event push --limit 10 \
+      --json databaseId,headSha --jq ".[] | select(.headSha == \"$HEAD_SHA\") | .databaseId" 2>/dev/null | head -n 1) || id=""
+    if [ -n "$id" ]; then
+      echo "$id"
+      return 0
+    fi
+    [ "$waited" -lt "$wait_max" ] || return 1
+    sleep "$interval"
+    waited=$((waited + interval))
+  done
+}
+
+watch_run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "+ gh run watch (release.yml run for $APP_TAG)"
+    return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "gh not found: follow the release at $(actions_url)"
+    return 0
+  fi
+  local id=""
+  id=$(find_run) || die "could not find the release.yml run for $APP_TAG; check $(actions_url)"
+  if ! gh run watch "$id" --exit-status --interval 10; then
+    echo "release workflow FAILED: failed jobs:"
+    gh run view "$id" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | .url' || true
+    exit 1
+  fi
+}
+
+cancel_workflow_run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "+ gh run cancel (release.yml run for $APP_TAG)"
+    return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "gh not found: cancel the release.yml run for $APP_TAG manually at $(actions_url) before continuing, or it will race this local publish"
+    return 0
+  fi
+  local id=""
+  if id=$(find_run) && gh run cancel "$id"; then
+    return 0
+  fi
+  echo "warning: could not cancel the release.yml run for $APP_TAG; cancel it manually at $(actions_url) or it will race this local publish" >&2
+}
 
 tag_and_push() {
   local tag="$1" msg="$2" local_exists="$3"
@@ -157,14 +229,44 @@ tag_and_push() {
   run git push origin "$tag"
 }
 
+# --- default flow ----------------------------------------------------------
+
+if [ "$LOCAL" -eq 0 ]; then
+  step "Local checks"
+  run make test
+  run make lint
+  run make test-compat
+
+  step "App tag $APP_TAG"
+  if [ "$APP_DONE" -eq 1 ]; then
+    echo "skipped: $APP_TAG already on origin at HEAD"
+  else
+    confirm "Create and push tag $APP_TAG? This starts the release workflow."
+    tag_and_push "$APP_TAG" "$APP_TAG" "$APP_LOCAL"
+  fi
+
+  step "Watch release workflow"
+  watch_run
+
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo
+    echo "dry run complete: nothing was changed"
+  else
+    echo "release $APP_TAG workflow finished"
+  fi
+  exit 0
+fi
+
+# --- local flow ------------------------------------------------------------
+
 step "a. App tag $APP_TAG"
 if [ "$APP_DONE" -eq 1 ]; then
   echo "skipped: $APP_TAG already on origin at HEAD"
 else
   confirm "Create and push tag $APP_TAG?"
   tag_and_push "$APP_TAG" "$APP_TAG" "$APP_LOCAL"
+  cancel_workflow_run
 fi
-
 step "b. Build and verify image"
 run make docker-release VERSION="$V"
 
@@ -203,27 +305,27 @@ else
 fi
 
 step "f. GitHub release"
+NOTES=$(mktemp)
+echo "+ scripts/release-info.sh --notes-file $NOTES $V"
+if [ "$DRY_RUN" -eq 0 ]; then
+  scripts/release-info.sh --notes-file "$NOTES" "$V" >/dev/null || exit 1
+fi
 if command -v gh >/dev/null 2>&1; then
   confirm "Create GitHub release $APP_TAG?"
   run gh release create "$APP_TAG" --title "$APP_TAG" --notes-file "$NOTES"
 else
-  origin_url=$(git config --get remote.origin.url 2>/dev/null || true)
-  slug=""
-  case "$origin_url" in
-    git@github.com:*) slug="${origin_url#git@github.com:}" ;;
-    https://github.com/*) slug="${origin_url#https://github.com/}" ;;
-  esac
-  slug="${slug%.git}"
+  slug=$(repo_slug)
   if [ -n "$slug" ]; then
     echo "gh not found. Create the release at: https://github.com/$slug/releases/new?tag=$APP_TAG"
   else
     echo "gh not found. Create a GitHub release for tag $APP_TAG on your hosting site."
   fi
-  echo "Use $NOTES as the release notes."
+  echo "Notes: run scripts/release-info.sh --notes-file FILE v$V (extracts the CHANGELOG section)."
 fi
 
 step "g. Docker Hub overview"
-echo "Reminder: paste docs/dockerhub.md into the Docker Hub repository overview."
+confirm "Update the Docker Hub overview for $IMAGE?"
+run scripts/dockerhub-overview.sh sync --repo "$IMAGE"
 
 if [ "$DRY_RUN" -eq 1 ]; then
   echo

@@ -5,7 +5,9 @@
 # The `image` job builds the mock-servers image once from the branch (dev VERSION
 # label) and every Docker job (docker-mock-services, testcontainers) loads and
 # uses that image. There are no Docker Hub pulls of the mock image and no
-# registry secrets: publishing is manual (see RELEASING.md).
+# registry secrets: publishing is done by release.yml on a version tag, which calls
+# this workflow first (see RELEASING.md); this workflow itself never touches a registry.
+# It is reusable via `workflow_call`.
 # The simulator job runs the EPP simulator and in-process mock with -race plus the
 # golden suite; build-test runs the remaining unit packages.
 name: CI
@@ -15,13 +17,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_call:
 
 permissions:
   contents: read
 
+# In a called workflow github.workflow and github.event_name are the CALLER's, so a
+# release run would otherwise share a group with release.yml itself and deadlock or
+# cancel it. The ci- prefix keeps the groups distinct, and only PR runs are cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-test:
@@ -78,6 +84,12 @@ jobs:
         run: |
           curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.12.2
           echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+
+      - name: Install shellcheck
+        run: command -v shellcheck >/dev/null || { sudo apt-get update && sudo apt-get install -y shellcheck; }
+
+      - name: Docker Hub overview size/marker check
+        run: make check-overview
 
       - run: make lint
 
@@ -157,13 +169,14 @@ jobs:
 
       - name: Start the mock servers
         run: |
-          docker run -d --name epp-mock -p 7700:7700 -e EPP_MOCK_MODE=${{ matrix.mode }} epp-mock:ci
+          docker run -d --name epp-mock -p 7700:7700 -p 7702:7702 -e EPP_MOCK_MODE=${{ matrix.mode }} -e EPP_MOCK_ADMIN_ADDR=0.0.0.0:7702 -e EPP_MOCK_ADMIN_TOKEN=ci-smoke-token epp-mock:ci
           docker run -d --name rri-mock -p 7701:7701 --entrypoint /mock-rri-server epp-mock:ci
 
       - name: Wait for the mock servers
         run: |
           timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7700) 2>/dev/null; do sleep 1; done'
           timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7701) 2>/dev/null; do sleep 1; done'
+          timeout 30 bash -c 'until (echo > /dev/tcp/127.0.0.1/7702) 2>/dev/null; do sleep 1; done'
 
       - name: Startup banner
         run: |
@@ -199,8 +212,8 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: EPP sequence (${{ matrix.mode }})
-        run: EPP_SMOKE_MODE=${{ matrix.mode }} make test-smoke
+      - name: EPP sequence, transfer, poll and clock (${{ matrix.mode }})
+        run: EPP_SMOKE_MODE=${{ matrix.mode }} EPP_SMOKE_ADMIN_ADDR=127.0.0.1:7702 EPP_SMOKE_ADMIN_TOKEN=ci-smoke-token make test-smoke
 
       - name: Container logs
         if: failure()
@@ -213,6 +226,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -230,6 +245,9 @@ jobs:
 
       - name: Golden suite
         run: make test-golden
+
+      - name: v1.3 compatibility guard
+        run: make test-compat
 
   testcontainers:
     needs: image

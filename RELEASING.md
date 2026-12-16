@@ -1,58 +1,150 @@
 # Releasing
 
-Publishing is manual. CI never has registry credentials and never pushes images or tags. This file describes the v1.3.0 release; for a later release replace the version numbers.
+Releases are published by one GitHub Actions workflow, `.github/workflows/release.yml`, started by pushing a version tag. The VERSION file is the single source of truth for the image version. `make release` is the operator entry point; it checks the repository, pushes the tag and follows the workflow run.
 
-The VERSION file is the single source of truth for the image version.
+## Overview
 
-## Preconditions
+Pushing a tag `vX.Y.Z` or `vX.Y.Z-rc.N` starts `release.yml`, the single publisher. The tag push is the approval; there is no manual gate. The job chain is:
 
-Work is on the feature branch (`gsd/v1.3-realistic-epp-mock-server` for v1.3.0). `main` is the release line and must equal `origin/main` until the release.
+    resolve -> checks (ci.yml) -> publish -> verify -> promote -> module-tag -> gh-release -> overview
 
-- `make all` passes locally.
-- `make test-testcontainers-local` passes locally (builds the image and runs the module tests against it).
-- CI is green on the pull request to `main`.
-- The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG.md heading all name the release version, and the heading carries the release date (`## v1.3.0 - YYYY-MM-DD`, not `unreleased`). `cd testcontainers/eppmock && go test ./...` checks this, and also checks that the release notes and this file mention it.
+- `resolve` requires a tag ref, requires the tagged commit to be on `main`, and reads version data and release notes with `scripts/release-info.sh`.
+- `checks` runs the reusable `ci.yml`.
+- `publish` builds the `linux/amd64` and `linux/arm64` image and pushes only the version tag `riftcell/epp-mock:vX.Y.Z`. It never pushes `latest`. An already published version tag is not rebuilt.
+- `verify` pulls the image by digest without logging in, checks `--version` and the `org.opencontainers.image.version` label, both platforms, runs the arm64 binary, runs `scripts/smoke-image.sh` in both modes and the eppmock Testcontainers tests against the published image.
+- `promote`, `module-tag`: stable only. A stable `vX.Y.Z` moves `:latest` to the verified digest and pushes the module tag `testcontainers/eppmock/v<ModuleVersion>` (for the current release `testcontainers/eppmock/v0.3.0`, taken from `eppmock.ModuleVersion`, never `v1.4.0`).
+- `gh-release` creates the GitHub release with the notes taken from the CHANGELOG section.
+- `overview` syncs `docs/dockerhub.md` to the Docker Hub repository overview.
 
-## Quick path
+A pre-release tag `vX.Y.Z-rc.N` pushes only `:vX.Y.Z-rc.N`, creates a GitHub prerelease and reads the overview back without writing it. It never moves `latest`, never pushes a module tag (a Go proxy entry is permanent) and does not write the overview.
 
-Steps 1 and 2 below stay manual: date the changelog, then merge the pull request into `main`. Then, on `main` with a clean tree:
+CI never needs registry credentials; only the `publish`, `promote` and `overview` jobs run in the `release` environment and use the Docker Hub secrets.
 
-    make release VERSION=1.3.0 ARGS=--dry-run
-    make release VERSION=1.3.0
+## One-time setup (human, once)
 
-The dry run runs the full preflight and prints every command without executing it. The real run performs steps 3 to 9 in order and asks for confirmation before each tag push, image push and GitHub release. Flags (pass through `ARGS`): `--dry-run`, `--yes` (skip prompts; an already published image is not pushed again).
+1. Create the `release` environment and restrict it to tags. Replace `<owner>/<repo>`:
 
-Preflight fails when: the branch is not `main`; the tree is dirty; `main` differs from `origin/main`; VERSION, the VERSION file and `eppmock.ReleaseVersion` disagree; the CHANGELOG heading is undated; the release notes are missing; a release tag exists on a commit other than HEAD; or Docker is unreachable.
+       gh api -X PUT repos/<owner>/<repo>/environments/release -f 'deployment_branch_policy[protected_branches]=false' -f 'deployment_branch_policy[custom_branch_policies]=true'
+       gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name='v*' -f type=tag
 
-The script is resumable: a tag that already exists on `origin` at HEAD is skipped, so after a failed run fix the cause and run it again. The module version comes from `eppmock.ModuleVersion` in `testcontainers/eppmock/version.go`, the single source of truth for the `testcontainers/eppmock/v0.2.0` tag.
+   Do not add required reviewers: the tag push is the approval.
+2. Create a Docker Hub personal access token (a user PAT, not an organization token). The user must be an admin of the Docker Hub repository. Start with Read/Write/Delete; after the dry run in the pending live proof below, try Read & Write and record the minimum scope that works here.
+3. Store the credentials as secrets of the `release` environment:
 
-## Steps (manual fallback)
+       gh secret set DOCKERHUB_USERNAME --env release
+       gh secret set DOCKERHUB_TOKEN --env release
 
-These are the steps the script automates; use them if the script cannot be used.
+4. Create the issue label used by the nightly job (the nightly report job also creates it with `--force`, so this is for having it before the first failure):
 
-1. In CHANGELOG.md replace `unreleased` in the `## v1.3.0` heading with the release date, commit, and push the branch.
-2. Merge the pull request into `main`. Do not commit feature work directly on `main`.
-3. On `main`, tag and push the release: `git tag -a v1.3.0 -m "v1.3.0"` then `git push origin v1.3.0`.
-4. Build and verify the image: `make docker-release VERSION=1.3.0`. This builds `riftcell/epp-mock:v1.3.0` and `latest`, checks that `--version` prints `mock-epp-server 1.3.0`, and checks that the `org.opencontainers.image.version` label is `1.3.0`. It does not push.
-5. Log in with `docker login`, then push: `make docker-push VERSION=1.3.0`. This pushes `riftcell/epp-mock:v1.3.0` and `riftcell/epp-mock:latest`.
-6. Verify the published tag. Remove the local image and run the module tests with `EPPMOCK_IMAGE` unset so that `DefaultImage` is pulled from Docker Hub: `docker rmi riftcell/epp-mock:v1.3.0 && make test-testcontainers`.
-7. Tag and push the module: `git tag -a testcontainers/eppmock/v0.2.0 -m "testcontainers/eppmock v0.2.0"` then `git push origin testcontainers/eppmock/v0.2.0`.
-8. Create the GitHub release: `gh release create v1.3.0 --title "v1.3.0" --notes-file docs/release-notes/v1.3.0.md`.
-9. Paste the contents of `docs/dockerhub.md` into the Docker Hub repository overview.
-10. After the release keep VERSION at `1.3.0` until the next release is prepared. Bumping it earlier moves `DefaultImage` to a tag that has not been published.
+       gh label create nightly-failure --color B60205 --description "Nightly published-image test failed"
 
-The order matters: the module tag comes last so that no module version points at an image that is not yet on Docker Hub.
+5. `nightly.yml` only fires from the default branch, so merge it first. GitHub pauses scheduled workflows after 60 days without repository activity; this is accepted.
+
+## Releasing (default)
+
+On `main` with a clean tree:
+
+    make release VERSION=X.Y.Z
+
+Preview without changing anything with `make release VERSION=X.Y.Z ARGS=--dry-run`. Other flags (pass through `ARGS`): `--yes` (skip prompts), `--local` (see below).
+
+Preflight fails when: the branch is not `main`; the tree is dirty; `main` differs from `origin/main`; `scripts/release-info.sh` rejects the version (VERSION file, `eppmock.ReleaseVersion` or the CHANGELOG heading disagree, or the heading is undated); or a release tag exists on a commit other than HEAD. The script then runs `make test`, `make lint` and `make test-compat`, asks before pushing the app tag `vX.Y.Z`, and follows the run with `gh run watch`. If the workflow fails it exits non-zero and prints the failed job URLs. Without `gh` it prints the Actions URL instead. A tag already on `origin` at HEAD is skipped, so the command can be run again.
+
+Before releasing, date the CHANGELOG heading (`## vX.Y.Z - YYYY-MM-DD`) and merge the pull request into `main`. `docs/release-notes/vX.Y.Z.md` is no longer required for the GitHub release: the notes come from the CHANGELOG section for the version.
+
+## Pre-release (rc)
+
+    make release VERSION=1.4.0-rc.1
+
+The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG carry the BASE version (1.4.0), and the CHANGELOG may still say `## Unreleased (v1.4.0)`. The image `--version` output and the OCI version label carry the full `1.4.0-rc.1`. `--local` refuses an rc version.
+
+## Recovery
+
+If a run fails part way, use "Re-run failed jobs" in the Actions UI, or dispatch the workflow again from the tag ref:
+
+    gh workflow run release.yml --ref vX.Y.Z
+
+It must be the TAG ref: the `release` environment is restricted to `v*` tags, so a dispatch from a branch is rejected (and `resolve` refuses a non-tag ref). `-f overview_write=true` forces the overview write on an rc run, which is the manual proof of the write path:
+
+    gh workflow run release.yml --ref vX.Y.Z-rc.N -f overview_write=true
+
+Each stage skips work that is already done: the image tag is already published, `latest` already points at the digest, the module tag is already at the same SHA (a different SHA fails), the GitHub release exists, or the overview already matches.
+
+## Local fallback (--local)
+
+If the workflow cannot be used:
+
+    make release VERSION=X.Y.Z ARGS=--local
+
+This runs the full publish from your machine, in this order, asking before each push:
+
+- a. create and push the app tag (the push also starts `release.yml`, so the script cancels that run with `gh run cancel` right after the push, or tells you to cancel it manually, to avoid two publishers racing);
+- b. `make docker-release VERSION=X.Y.Z` (for example `make docker-release VERSION=1.4.0`), which builds `riftcell/epp-mock:vX.Y.Z` (for example `riftcell/epp-mock:v1.4.0`) and `latest` and checks `--version` and the version label (no push);
+- c. `make docker-push VERSION=X.Y.Z` (skipped when the tag is already published and you agree);
+- d. remove the local image and run `make test-testcontainers` with `EPPMOCK_IMAGE` unset so the published image is pulled;
+- e. create and push the module tag `testcontainers/eppmock/v<ModuleVersion>` (v0.3.0 for the current release);
+- f. create the GitHub release (`gh release create`, notes from the CHANGELOG), or print the releases URL when `gh` is missing;
+- g. `scripts/dockerhub-overview.sh sync --repo riftcell/epp-mock`.
+
+Needs `docker login`, and `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` exported for step g. The module tag comes after the image check so no module version points at an image that is not yet on Docker Hub.
+
+## Docker Hub overview
+
+The source is `docs/dockerhub.md`. Its first line is a paste marker and is not published. The repository comes from the Makefile `IMAGE`. `make check-overview` runs offline and fails when the marker is missing or the body exceeds 24000 bytes (the Hub limit is documented by third parties as 25,000 bytes); PR CI runs it.
+
+`scripts/dockerhub-overview.sh` has three modes:
+
+- `check`: validate marker and size (offline);
+- `sync`: authenticate, write the overview when it differs from the file, then read it back;
+- `readback`: compare the live overview with the file and report; exits 0 unless `--strict`.
+
+The write endpoint is not in Docker's published API spec (de facto `PATCH /v2/repositories/<repo>/` after `POST /v2/auth/token`), so confirm it in the dry run below. Pasting the file into the Docker Hub UI remains a last-resort workaround only.
+
+## Nightly job
+
+`.github/workflows/nightly.yml` runs weekly on Monday (cron `17 5 * * 1`), after each successful Release run, and on manual dispatch. A scheduled run is skipped (green) when there are no commits on `main` and no new tags in the last 7 days (`scripts/nightly-gate.sh`). It tests the newest stable tag (never an rc): it asserts `:latest` has the same digest as the tag, the manifest has amd64 and arm64, runs the version and label checks, smoke tests in both modes and the eppmock Testcontainers tests. Pulls are anonymous and no secrets are used.
+
+A failure opens one issue labelled `nightly-failure` (or comments on the open one); the next green run comments and closes it.
+
+## Verifying a release
+
+```
+make verify-release VERSION=1.4.0 [ARGS="--skip-overview"]
+scripts/verify-release.sh 1.4.0-rc.1
+```
+
+`scripts/verify-release.sh` checks a published release independently of the release workflow. Run it from a checkout of the released tag (or `main` after the dating PR), because it reads `VERSION`, `ReleaseVersion` and the CHANGELOG through `scripts/release-info.sh`. It runs in a clean environment: an empty `DOCKER_CONFIG` (logged out), a fresh `GOMODCACHE`/`GOPATH`, `GOPROXY=https://proxy.golang.org` and no `GOFLAGS`/`GOPRIVATE`. The checks, each printing `PASS <name>`:
+
+1. `dockerhub-tag`: `riftcell/epp-mock:v<version>` resolves to a digest.
+2. `platforms`: the manifest has `linux/amd64` and `linux/arm64`.
+3. `latest-digest`: `latest` equals the tag digest (rc: `latest` must differ, it is unchanged by an rc).
+4. `image-behaviour`: `docker run` of the digest prints `mock-epp-server <version>` (`--skip-run` to skip).
+5. `module-proxy`: `go list -m` and `go get` of `testcontainers/eppmock` at the module version through the public proxy. Proxy lag is handled with retries (6 attempts, 10 seconds apart; `--retries N`).
+6. `github-release`: the release exists, is not a prerelease, and its body equals the CHANGELOG section.
+7. `overview`: `scripts/dockerhub-overview.sh readback --strict` matches `docs/dockerhub.md` (`--skip-overview` to skip).
+
+rc mode (`1.4.0-rc.1`) asserts the release is a prerelease, the module tag `testcontainers/eppmock/v0.3.0` does not exist on `origin`, and `latest` is not the rc digest; the proxy and overview checks are skipped.
+
+## Pending live proof (Phase 25)
+
+VERSION and `eppmock.ReleaseVersion` are 1.4.0 after the bump PR. The live proof of the pipeline (an rc run and the manual overview write) is a checklist run in Phase 25:
+
+1. Merge the 1.4.0 version bump to `main`.
+2. `make release VERSION=1.4.0-rc.1`.
+3. Confirm in the run: image `v1.4.0-rc.1` has both platforms, `latest` is unchanged, no `testcontainers/eppmock/v0.3.0` tag was created, the GitHub prerelease exists, and the overview step reported read-back only.
+4. `gh workflow run release.yml --ref v1.4.0-rc.1 -f overview_write=true`, then confirm the overview on Docker Hub matches `docs/dockerhub.md`. Record the minimum PAT scope that worked and whether the trailing-slash endpoint form is required.
+5. Only then `make release VERSION=1.4.0`.
 
 ## What CI does not do
 
-CI has no registry credentials and does not publish anything. It builds a branch image labelled `<version>-dev+<sha>` and runs the smoke, simulator and Testcontainers jobs against it.
+Branch and pull request CI has no registry credentials and does not publish anything. It builds a branch image labelled `<version>-dev+<sha>` and runs the smoke, simulator and Testcontainers jobs against it.
 
 ## Rollback
 
-If the stateful default breaks users, retag `latest` to the previous release and push it:
+The Go proxy entry for a module tag (`testcontainers/eppmock/v0.3.0`) is permanent; fix forward with a new module version instead of deleting it. If the stateful default breaks users, retag `latest` to the previous release and push it:
 
-    docker pull riftcell/epp-mock:v1.2.2
-    docker tag riftcell/epp-mock:v1.2.2 riftcell/epp-mock:latest
+    docker pull riftcell/epp-mock:v1.3.0
+    docker tag riftcell/epp-mock:v1.3.0 riftcell/epp-mock:latest
     docker push riftcell/epp-mock:latest
 
-Module users can pin `testcontainers/eppmock` v0.1.0, or keep v0.2.0 and set `WithMode(eppmock.ModeStateless)`.
+Delete a bad image tag (for example `riftcell/epp-mock:v1.4.0`) from Docker Hub. A failed release can be re-run (see Recovery). Module users can pin `testcontainers/eppmock` v0.1.0, or keep v0.2.0 and set `WithMode(eppmock.ModeStateless)`.

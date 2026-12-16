@@ -16,7 +16,7 @@ docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:lat
 
 Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials unless you start it with `--auth strict`. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
 
-Use a tag such as `v1.3.0` instead of `latest` to pin a version. Since v1.3.0 `latest` is stateful; add `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) for the v1.2.x always-succeeds behaviour. To build the image from source, run `make docker-mock-servers`.
+Use a tag such as `v1.4.0` instead of `latest` to pin a version. Since v1.3.0 `latest` is stateful; add `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) for the v1.2.x always-succeeds behaviour. To build the image from source, run `make docker-mock-servers`.
 
 ### Passing Flags
 
@@ -84,13 +84,14 @@ curl -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8700/reset
 
 ### Docker Compose
 
-When your client runs in another container, it reaches the mock by service name. Pass `-san` with that name so the server's certificate matches the hostname:
+When your client runs in another container, it reaches the mock by service name. Set `EPP_MOCK_SAN` (or pass `-san`) with that name so the server's certificate matches the hostname:
 
 ```yaml
 services:
   mock-epp:
     image: riftcell/epp-mock:latest
-    command: ["-san", "mock-epp"]
+    environment:
+      EPP_MOCK_SAN: mock-epp
 
   mock-rri:
     image: riftcell/epp-mock:latest
@@ -138,7 +139,7 @@ jobs:
 Notes:
 
 - GitHub `services:` has no `command` or `entrypoint` keys. `options:` is passed verbatim to `docker create`, so `--entrypoint /mock-rri-server` selects the RRI server. (`--network` is the documented unsupported option.)
-- Because no command arguments can be passed, fault flags and `-san` cannot be used in `services:`. For those, start the mock in a step: `docker run -d -p 7700:7700 riftcell/epp-mock:latest --login-mode=always`.
+- Because no command arguments can be passed, fault flags cannot be used in `services:` (set `EPP_MOCK_SAN` in the service `env:` for certificate names). For fault flags, start the mock in a step: `docker run -d -p 7700:7700 riftcell/epp-mock:latest --login-mode=always`.
 - The image is built from `scratch` and has no `HEALTHCHECK`, so GitHub only waits until the container is running. The wait step is required.
 - The certificate is self-signed, so clients must skip verification, as the PHP examples do. No `-san` is needed on `localhost`. If the job itself uses `container:`, reach the services by service name (`epp-mock`, `rri-mock`) instead.
 - The `docker-mock-services` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs exactly this block and the PHP examples against it.
@@ -151,7 +152,7 @@ epp-client-tests:
   services:
     - name: riftcell/epp-mock:latest
       alias: epp-mock
-      command: ["-san", "epp-mock"]
+      variables: {EPP_MOCK_SAN: epp-mock}
     - name: riftcell/epp-mock:latest
       alias: rri-mock
       entrypoint: ["/mock-rri-server"]
@@ -180,7 +181,7 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.2.0`, which defaults to `riftcell/epp-mock:v1.3.0`.
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.3.0`, which defaults to `riftcell/epp-mock:v1.4.0`.
 
 Options available with any image (v0.1.0): `WithImage`, `WithArgs` (fault-injection flags), `WithSAN` (EPP only) and `WithStartupTimeout`. Options that need image v1.3.0 or newer: `WithMode`, `WithProfile`, `WithSeed`, `WithFixtures`, `WithReplay`, `WithReplayStrict`, `WithClockStart`, `WithStateScope`, `WithAdmin` and `WithAdminToken`; `Reset` and `AdminAddr` work after `WithAdmin`. An older image fails with `ErrImageTooOld`. See [How-To: Testcontainers](how-to-testcontainers.md) for every option. Tests that use it should be gated by a build tag of your choice and skip when Docker is unavailable (`testcontainers.SkipIfProviderIsNotHealthy(t)`).
 
@@ -209,7 +210,7 @@ $ctx = stream_context_create(['ssl' => [
 ]]);
 ```
 
-The certificate is valid for `localhost` and `127.0.0.1`, plus any names given with `-san`.
+The certificate is valid for `localhost` and `127.0.0.1`, plus any names given with `-san` or `EPP_MOCK_SAN`.
 
 ## PHP Examples
 

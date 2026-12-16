@@ -3,7 +3,6 @@
 package eppsim
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -199,10 +198,6 @@ func TestReplayNewServerErrors(t *testing.T) {
 	_, err := NewServer(replayCfg(replayRec(record.Exchange{Command: "hello", Response: replayResp("1000", "x", "")})))
 	require.Error(t, err)
 
-	cfg := Config{ReplayStrict: true}
-	s, err := NewServer(cfg)
-	require.NoError(t, err)
-	assert.Empty(t, s.ReplaySummary())
-	assert.False(t, s.replayStrict)
-	assert.False(t, strings.Contains(s.ReplaySummary(), "replay="))
+	_, err = NewServer(Config{ReplayStrict: true})
+	require.ErrorIs(t, err, ErrReplayStrictNoReplay)
 }

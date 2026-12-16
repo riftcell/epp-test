@@ -127,3 +127,22 @@ Example 1301 response for a transfer request:
   </resData>
 </response>
 ```
+
+## Server-initiated messages (opt-in)
+
+`--poll-events` (`EPP_MOCK_POLL_EVENTS`, eppmock `WithPollEvents`) turns on messages the server creates by itself. Classes: `purge`, `expiry`, `autorenew`, `restore`, `status`, or `all`. Empty adds nothing, so the queue, msgQ count and msgIDs stay as in v1.3.
+
+| Class | When | Recipient | Text | Encoding |
+|---|---|---|---|---|
+| `expiry` | `--exdate-mode expire` at exDate | sponsor | `Domain X expired.` | msg only, qDate = exDate |
+| `autorenew` | `--exdate-mode autorenew` at exDate | sponsor | `Domain X auto-renewed until YYYY-MM-DD.` | msg only, qDate = the old exDate |
+| `purge` | RGP or delete-grace purge, and immediate purge after expiry | sponsor at delete time | `Domain X purged.` | `domain:panData`, paResult 1 |
+| `restore` | restore report accepted, or the pendingRestore window lapsed | sponsor | `Domain X restored.` / `Restore of domain X failed.` | `domain:panData`, paResult 1 or 0 |
+| `status` | server status set or cleared through the server API (`SetServerStatus`, admin) | sponsor | `Status S added.` / `Status S removed.` | msg only |
+
+- Messages carry the time of the event, not of the command that discovered it. Jumping the clock three years produces the same queue as three one-year steps.
+- With immediate-purge expiry and both classes on, `expiry` is followed by `purge` with the same qDate (assumption A4).
+- panData follows RFC 5731: `<domain:name paResult="1">`, `<domain:paTRID>` and `<domain:paDate>`. The server never sees client transaction IDs, so `paTRID` holds only a synthetic `<domain:svTRID>MOCK-EVT-<msgID></domain:svTRID>`.
+- Status messages come only from the server API, never from client updates.
+- The `--max-queue` cap applies: when full, the newest message is dropped and logged (D-16).
+- Contact transfer messages (`contact:trnData`) need `--contact-transfer`; see [how-to-contacts.md](how-to-contacts.md#contact-transfer-opt-in). In Go and from the CLI the same classes exist as `epp.WithPollEvents` and `eppmock.WithPollEvents`.

@@ -153,6 +153,42 @@ func (r *Registry) checkInvariantsLocked() error {
 			bad("derived status", "contact %s stored with Linked=true", id)
 		}
 	}
+	for _, id := range contactIDs {
+		c := r.contacts[id]
+		pending := c.Transfer != nil && c.Transfer.Status == TrPending
+		if pending != contains(c.Statuses, "pendingTransfer") {
+			bad("pendingTransfer", "contact %s pendingTransfer status %v but pending record %v", id, contains(c.Statuses, "pendingTransfer"), pending)
+		}
+		if !r.contactTransfer && c.Transfer != nil {
+			bad("contact transfer", "contact %s has a transfer record with contact transfer disabled", id)
+		}
+		if t := c.Transfer; t != nil {
+			switch t.Status {
+			case TrPending:
+				if t.ReID == "" || t.ReID == c.ClID || t.AcID != c.ClID {
+					bad("transfer record", "contact %s pending record re=%q ac=%q clID=%q", id, t.ReID, t.AcID, c.ClID)
+				}
+				if r.transferWindow > 0 {
+					if at := r.transferDeadline(t); r.nextTransfer.IsZero() || r.nextTransfer.After(at) {
+						bad("nextTransfer", "nextTransfer %v but pending contact %s deadline %v", r.nextTransfer, id, at)
+					}
+				}
+			case TrClientApproved, TrServerApproved:
+				if c.ClID != t.ReID {
+					bad("transfer record", "contact %s approved but sponsor %q != requester %q", id, c.ClID, t.ReID)
+				}
+			case TrClientRejected, TrClientCancelled, TrServerCancelled:
+				if c.ClID != t.AcID {
+					bad("transfer record", "contact %s %s but sponsor %q != %q", id, t.Status, c.ClID, t.AcID)
+				}
+			default:
+				bad("transfer record", "contact %s unknown status %q", id, t.Status)
+			}
+		}
+		if !c.TrDate.IsZero() && c.Transfer == nil {
+			bad("dates", "contact %s trDate without transfer record", id)
+		}
+	}
 	for _, name := range hostNames {
 		h := r.hosts[name]
 		for _, s := range h.Statuses {
@@ -264,7 +300,7 @@ func (r *Registry) checkInvariantsLocked() error {
 			if d.ClID != t.ReID {
 				bad("transfer record", "domain %s approved but sponsor %q != requester %q", name, d.ClID, t.ReID)
 			}
-		case TrClientRejected, TrClientCancelled:
+		case TrClientRejected, TrClientCancelled, TrServerCancelled:
 			if d.ClID != t.AcID {
 				bad("transfer record", "domain %s %s but sponsor %q != %q", name, t.Status, d.ClID, t.AcID)
 			}

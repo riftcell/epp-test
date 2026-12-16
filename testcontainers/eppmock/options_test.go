@@ -2,6 +2,7 @@ package eppmock
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -109,7 +110,7 @@ func TestCheckArgConflicts(t *testing.T) {
 	conflict := [][]string{{"-mode", "stateless"}, {"--mode", "stateless"}, {"-mode=stateless"}, {"--mode=stateless"}}
 	for _, args := range conflict {
 		err := build(WithMode(ModeStateful), WithArgs(args...)).checkConflicts()
-		if !errors.Is(err, ErrArgConflict) || !strings.Contains(err.Error(), "WithArgs sets -mode, which WithMode also sets") {
+		if !errors.Is(err, ErrArgConflict) || !strings.Contains(err.Error(), "WithArgs -mode vs WithMode") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -131,11 +132,68 @@ func TestCheckArgConflicts(t *testing.T) {
 		{WithArgs("-mode", "stateless")},
 		{WithMode(ModeStateful), WithArgs("--login-mode=always")},
 		{WithMode(ModeStateful), WithArgs("--", "-mode", "x")},
+		{WithMode(ModeStateful), WithArgs("-mode", "stateful")},
+		{WithSAN("x"), WithArgs("--san=x")},
 	}
 	for i, c := range ok {
 		if err := build(c...).checkConflicts(); err != nil {
 			t.Errorf("case %d: %v", i, err)
 		}
+	}
+}
+
+func TestEnvConflicts(t *testing.T) {
+	bad := []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{"env vs typed", []Option{WithEnv(map[string]string{"EPP_MOCK_MODE": "stateless"}), WithMode(ModeStateful)}, `EPP_MOCK_MODE (WithEnv) vs WithMode: "stateless" != "stateful"`},
+		{"env vs args", []Option{WithEnv(map[string]string{"EPP_MOCK_MODE": "stateless"}), WithArgs("--mode=stateful")}, "EPP_MOCK_MODE (WithEnv) vs WithArgs -mode"},
+		{"clock", []Option{WithEnv(map[string]string{"EPP_MOCK_CLOCK_START": "2030-01-01T00:00:00Z"}), WithClockStart(time.Date(2031, 1, 1, 0, 0, 0, 0, time.UTC))}, "EPP_MOCK_CLOCK_START (WithEnv) vs WithClockStart"},
+	}
+	for _, c := range bad {
+		err := build(c.opts...).checkConflicts()
+		if !errors.Is(err, ErrArgConflict) || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v", c.name, err)
+		}
+	}
+	good := [][]Option{
+		{WithEnv(map[string]string{"EPP_MOCK_MODE": "stateful"}), WithMode(ModeStateful)},
+		{WithEnv(map[string]string{"EPP_MOCK_CLOCK_START": "2030-01-01T01:00:00+01:00"}), WithClockStart(time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC))},
+		{WithEnv(map[string]string{"UNRELATED": "x"}), WithMode(ModeStateful)},
+	}
+	for i, c := range good {
+		if err := build(c...).checkConflicts(); err != nil {
+			t.Errorf("good %d: %v", i, err)
+		}
+	}
+	err := build(WithAdmin(), WithAdminToken("tok-aaa"), WithEnv(map[string]string{"EPP_MOCK_ADMIN_TOKEN": "tok-bbb"})).checkConflicts()
+	if !errors.Is(err, ErrArgConflict) || strings.Contains(err.Error(), "tok-") {
+		t.Errorf("token conflict: %v", err)
+	}
+}
+
+func TestTokenAdoptionAndMergedEnv(t *testing.T) {
+	o := build(WithAdmin(), WithEnv(map[string]string{"EPP_MOCK_ADMIN_TOKEN": "user-tok", "X": "1"}))
+	if err := o.checkConflicts(); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.resolveAdminToken(); err != nil {
+		t.Fatal(err)
+	}
+	if got := o.mergedEnv(); got["EPP_MOCK_ADMIN_TOKEN"] != "user-tok" || got["X"] != "1" {
+		t.Fatalf("merged = %v", got)
+	}
+	g := build(WithAdmin())
+	if err := g.resolveAdminToken(); err != nil {
+		t.Fatal(err)
+	}
+	if tok := g.mergedEnv()["EPP_MOCK_ADMIN_TOKEN"]; len(tok) != 32 {
+		t.Fatalf("generated token = %q", tok)
+	}
+	if got := build(WithMode(ModeStateful)).mergedEnv(); len(got) != 0 {
+		t.Fatalf("merged = %v", got)
 	}
 }
 
@@ -152,5 +210,165 @@ func TestContainerFiles(t *testing.T) {
 		if got[i].HostFilePath != w[0] || got[i].ContainerFilePath != w[1] || got[i].FileMode != 0o644 {
 			t.Errorf("file %d = %+v", i, got[i])
 		}
+	}
+}
+
+func TestLifecycleOptions(t *testing.T) {
+	args := []struct {
+		name string
+		opt  []Option
+		want []string
+	}{
+		{"rgp", []Option{WithRGP(RGPPeriods{})}, []string{"-rgp"}},
+		{"rgp periods", []Option{WithRGP(RGPPeriods{Redemption: time.Hour, PendingDelete: 2 * time.Hour, PendingRestore: 3 * time.Hour})},
+			[]string{"-rgp", "-rgp-redemption", "1h0m0s", "-rgp-pending-delete", "2h0m0s", "-rgp-pending-restore", "3h0m0s"}},
+		{"clock", []Option{WithClock(ClockRunning)}, []string{"-clock", "running"}},
+		{"window zero", []Option{WithTransferWindow(0)}, []string{"-transfer-window", "0s"}},
+		{"grace", []Option{WithDeleteGrace(90 * time.Second)}, []string{"-delete-grace", "1m30s"}},
+		{"stateless ok", []Option{WithMode(ModeStateless), WithRGP(RGPPeriods{})}, []string{"-mode", "stateless", "-rgp"}},
+	}
+	for _, c := range args {
+		o := build(c.opt...)
+		if err := o.validateEPP(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got := o.eppArgs(); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v want %v", c.name, got, c.want)
+		}
+	}
+	for name, opt := range map[string]Option{
+		"clock":  WithClock("bogus"),
+		"window": WithTransferWindow(-time.Second),
+		"grace":  WithDeleteGrace(-time.Second),
+		"rgp":    WithRGP(RGPPeriods{Redemption: -1}),
+	} {
+		if err := build(opt).validateEPP(); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	env := func(v string) Option { return WithEnv(map[string]string{"EPP_MOCK_TRANSFER_WINDOW": v}) }
+	if err := build(env("30s"), WithTransferWindow(15*time.Second)).checkConflicts(); !errors.Is(err, ErrArgConflict) {
+		t.Errorf("window conflict: %v", err)
+	}
+	if err := build(env("15000ms"), WithTransferWindow(15*time.Second)).checkConflicts(); err != nil {
+		t.Errorf("window equal: %v", err)
+	}
+	for _, opt := range []Option{WithRGP(RGPPeriods{}), WithClock(ClockFrozen), WithTransferWindow(0), WithDeleteGrace(0)} {
+		if build(opt).rriUnsupported() == "" {
+			t.Error("rriUnsupported empty for lifecycle option")
+		}
+	}
+}
+
+func TestPhase21Options(t *testing.T) {
+	cases := []struct {
+		name string
+		opt  []Option
+		want []string
+	}{
+		{"grace", []Option{WithRGP(RGPPeriods{}), WithGrace(GracePeriods{})}, []string{"-rgp", "-grace"}},
+		{"grace periods", []Option{WithRGP(RGPPeriods{}), WithGrace(GracePeriods{Add: time.Hour, Renew: 2 * time.Hour, AutoRenew: 3 * time.Hour, Transfer: 4 * time.Hour})},
+			[]string{"-rgp", "-grace", "-add-grace", "1h0m0s", "-renew-grace", "2h0m0s", "-autorenew-grace", "3h0m0s", "-transfer-grace", "4h0m0s"}},
+		{"exdate", []Option{WithExdateMode(ExdateAutoRenew)}, []string{"-exdate-mode", "autorenew"}},
+		{"lock", []Option{WithTransferLock(time.Hour)}, []string{"-transfer-lock", "1h0m0s"}},
+		{"contact", []Option{WithContactTransfer()}, []string{"-contact-transfer"}},
+		{"poll", []Option{WithPollEvents(PollPurge, PollExpiry)}, []string{"-poll-events", "purge,expiry"}},
+	}
+	for _, c := range cases {
+		o := build(c.opt...)
+		if err := o.validateEPP(); err != nil {
+			t.Errorf("%s: %v", c.name, err)
+		}
+		if got := o.eppArgs(); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v want %v", c.name, got, c.want)
+		}
+		if err := o.checkConflicts(); err != nil {
+			t.Errorf("%s: conflicts: %v", c.name, err)
+		}
+		if o.rriUnsupported() == "" {
+			t.Errorf("%s: rriUnsupported empty", c.name)
+		}
+	}
+	for name, opt := range map[string][]Option{
+		"grace without rgp": {WithGrace(GracePeriods{})},
+		"negative grace":    {WithRGP(RGPPeriods{}), WithGrace(GracePeriods{Add: -1})},
+		"negative lock":     {WithTransferLock(-1)},
+		"bad exdate":        {WithExdateMode("bogus")},
+		"bad poll":          {WithPollEvents("bogus")},
+	} {
+		if err := build(opt...).validateEPP(); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+	env := WithEnv(map[string]string{"EPP_MOCK_EXDATE_MODE": "expire"})
+	if err := build(env, WithExdateMode(ExdateAutoRenew)).checkConflicts(); !errors.Is(err, ErrArgConflict) {
+		t.Errorf("exdate conflict: %v", err)
+	}
+	if err := build(env, WithExdateMode(ExdateExpire)).checkConflicts(); err != nil {
+		t.Errorf("exdate equal: %v", err)
+	}
+}
+
+func TestBytesOptions(t *testing.T) {
+	src := []byte("a: 1")
+	o := build(WithSeedBytes(src), WithFixturesBytes([]byte("f: 1")), WithReplayBytes([]byte("r: 1")), WithReplayStrict())
+	src[0] = 'X'
+	if err := o.validateEPP(); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(o.eppArgs(), " ")
+	for _, w := range []string{"-seed /etc/epp-mock/seed.yaml", "-fixtures /etc/epp-mock/fixtures.yaml", "-replay /etc/epp-mock/replay.yaml", "-replay-strict"} {
+		if !strings.Contains(args, w) {
+			t.Errorf("args %q missing %q", args, w)
+		}
+	}
+	for round := 0; round < 2; round++ {
+		files := o.containerFiles()
+		if len(files) != 3 {
+			t.Fatalf("got %d files", len(files))
+		}
+		f := files[0]
+		if f.HostFilePath != "" || f.ContainerFilePath != containerSeedPath || f.Reader == nil {
+			t.Fatalf("file = %+v", f)
+		}
+		b, err := io.ReadAll(f.Reader)
+		if err != nil || string(b) != "a: 1" {
+			t.Errorf("round %d: content %q err %v", round, b, err)
+		}
+	}
+	if tv := o.typedValues()["seed"]; tv.option != "WithSeedBytes" || tv.value != containerSeedPath {
+		t.Errorf("typed = %+v", tv)
+	}
+}
+
+func TestBytesExclusivityAndValidation(t *testing.T) {
+	p := tmpFile(t, "x.yaml")
+	for _, c := range []struct {
+		name string
+		opts []Option
+		want string
+	}{
+		{"seed", []Option{WithSeed(p), WithSeedBytes([]byte("a: 1"))}, "WithSeed vs WithSeedBytes"},
+		{"fixtures", []Option{WithFixtures(p), WithFixturesBytes([]byte("a: 1"))}, "WithFixtures vs WithFixturesBytes"},
+		{"replay", []Option{WithReplay(p), WithReplayBytes([]byte("a: 1"))}, "WithReplay vs WithReplayBytes"},
+		{"empty", []Option{WithSeedBytes(nil)}, "eppmock: WithSeedBytes: content is empty"},
+	} {
+		err := build(c.opts...).validateEPP()
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v", c.name, err)
+		}
+		if c.name != "empty" && !errors.Is(err, ErrArgConflict) {
+			t.Errorf("%s: not ErrArgConflict: %v", c.name, err)
+		}
+	}
+	if err := build(WithReplayStrict()).validateEPP(); err == nil {
+		t.Error("strict alone should fail")
+	}
+	if err := build(WithReplayBytes([]byte("r: 1")), WithReplayStrict()).validateEPP(); err != nil {
+		t.Error(err)
+	}
+	err := build(WithEnv(map[string]string{"EPP_MOCK_SEED": "/other"}), WithSeedBytes([]byte("a: 1"))).checkConflicts()
+	if !errors.Is(err, ErrArgConflict) {
+		t.Errorf("env conflict err = %v", err)
 	}
 }

@@ -54,7 +54,12 @@ func (s *Server) objectSpec(sess *session, res command.Result, frame []byte) (sp
 		return s.hostDelete(sess, frame), true
 	case "domain:transfer":
 		return s.domainTransfer(sess, res, frame), true
-	case "contact:transfer", "host:transfer":
+	case "contact:transfer":
+		if sess.reg.ContactTransferEnabled() {
+			return s.contactTransfer(sess, res, frame), true
+		}
+		return result.Spec{Code: result.CodeUnimplementedCommand, Value: res.Name, Reason: "contact and host transfer are not supported; only domain transfer is implemented"}, true
+	case "host:transfer":
 		return result.Spec{Code: result.CodeUnimplementedCommand, Value: res.Name, Reason: "contact and host transfer are not supported; only domain transfer is implemented"}, true
 	default:
 		return result.Spec{}, false
