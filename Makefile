@@ -1,4 +1,4 @@
-.PHONY: all test test-compat test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version print-image check-overview docker-release docker-push release verify-release lint-shell mock-epp-server mock-rri-server
+.PHONY: all test test-compat test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version print-image check-overview docker-release docker-push release verify-release lint-shell pre-push hooks mock-epp-server mock-rri-server
 
 TC_DIR := testcontainers/eppmock
 
@@ -204,10 +204,28 @@ mock-epp-server:
 mock-rri-server:
 	go run ./cmd/mock-rri-server $(ARGS)
 
-# Lint the release script when shellcheck is installed; skipped (not an error) otherwise.
+# Lint every scripts/*.sh with shellcheck (CI runs the same target). Uses a local shellcheck when
+# installed, otherwise the pinned container image via docker or podman; fails when neither exists,
+# so a missing tool can no longer hide script errors until CI.
 SHELL_SCRIPTS := $(wildcard scripts/*.sh)
+SHELLCHECK_IMAGE ?= docker.io/koalaman/shellcheck:v0.12.0
 lint-shell:
-	@if command -v shellcheck >/dev/null 2>&1; then shellcheck $(SHELL_SCRIPTS); else echo "shellcheck not installed; skipping"; fi
+	@if command -v shellcheck >/dev/null 2>&1; then \
+		shellcheck $(SHELL_SCRIPTS); \
+	elif rt=$$(command -v docker || command -v podman); then \
+		echo "shellcheck not installed; using $(SHELLCHECK_IMAGE)"; \
+		"$$rt" run --rm -v "$(CURDIR):/mnt:ro" -w /mnt $(SHELLCHECK_IMAGE) $(SHELL_SCRIPTS); \
+	else \
+		echo "lint-shell: install shellcheck (dnf install ShellCheck / apt install shellcheck) or docker/podman" >&2; exit 1; \
+	fi
+
+# Fast checks run by the pre-push hook (make hooks): shell lint and the Docker Hub overview limits.
+pre-push: lint-shell check-overview
+
+# Opt-in: point git at .githooks so every push runs `make pre-push` first.
+hooks:
+	git config core.hooksPath .githooks
+	@echo "pre-push hook enabled (bypass once with git push --no-verify)"
 
 # Release from main: preflight, push the tag, follow the release.yml run. ARGS=--local runs the full local publish instead (see RELEASING.md). Preview: make release VERSION=X.Y.Z ARGS=--dry-run
 release:

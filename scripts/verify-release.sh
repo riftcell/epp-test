@@ -91,7 +91,7 @@ trap cleanup EXIT
 mkdir -p "$work/docker" "$work/probe"
 export DOCKER_CONFIG="$work/docker"
 export GOMODCACHE="$work/mod" GOPATH="$work/go"
-export GOPROXY=https://proxy.golang.org GOFLAGS= GOPRIVATE= GONOSUMDB= GONOPROXY= GOINSECURE=
+export GOPROXY=https://proxy.golang.org GOFLAGS='' GOPRIVATE='' GONOSUMDB='' GONOPROXY='' GOINSECURE=''
 
 echo "verify-release: version=$version rc=$is_rc image=$IMAGE"
 echo "verify-release: DOCKER_CONFIG=$DOCKER_CONFIG GOMODCACHE=$GOMODCACHE GOPATH=$GOPATH GOPROXY=$GOPROXY"
