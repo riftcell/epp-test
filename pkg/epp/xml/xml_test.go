@@ -6,16 +6,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nbio/xml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	xml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/internal/eppsim/command"
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
 )
 
 // TestDomainCreateMarshalPrefix verifies that marshaling a DomainCreateCommand
-// via github.com/nbio/xml produces the correct domain: namespace prefix and does
+// via internal/xmlns produces the correct domain: namespace prefix and does
 // NOT produce the ns0: prefix that encoding/xml would emit (Go issue #48821).
 func TestDomainCreateMarshalPrefix(t *testing.T) {
 	cmd := eppxml.DomainCreateCommand{
@@ -192,4 +193,21 @@ func TestCommandWrappersRFC5730(t *testing.T) {
 		require.NoError(t, err)
 		assert.Contains(t, string(out), "</epp:create><epp:extension>")
 	})
+}
+
+// TestExtValueRoundTrip reads both extValue shapes: the schema-valid element child and legacy bare text.
+func TestExtValueRoundTrip(t *testing.T) {
+	const ns = `xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"`
+	for name, in := range map[string]string{
+		"element child": `<epp:result ` + ns + ` code="2303"><epp:msg>m</epp:msg><epp:extValue><epp:value><epp:undef>ghost</epp:undef></epp:value><epp:reason>no such</epp:reason></epp:extValue></epp:result>`,
+		"legacy text":   `<epp:result ` + ns + ` code="2303"><epp:msg>m</epp:msg><epp:extValue><epp:value>ghost</epp:value><epp:reason>no such</epp:reason></epp:extValue></epp:result>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var r eppxml.Result
+			require.NoError(t, xml.Unmarshal([]byte(in), &r))
+			assert.Equal(t, 2303, r.Code)
+			assert.Equal(t, "no such", r.Reason)
+			assert.Equal(t, eppxml.ExtValueText("ghost"), r.Value)
+		})
+	}
 }

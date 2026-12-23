@@ -46,17 +46,17 @@ func TestTransferDispatchWire(t *testing.T) {
 
 	got = roundTrip(t, c, objCmd("contact", "transfer", "<contact:id>regc1</contact:id>", "T2"))
 	assert.Contains(t, got, `code="2101"`)
-	assert.Contains(t, got, "<value>contact:transfer</value>")
+	assert.Contains(t, got, "<epp:undef>contact:transfer</epp:undef>")
 	got = roundTrip(t, c, objCmd("host", "transfer", "<host:name>ns1.example.com</host:name>", "T3"))
 	assert.Contains(t, got, `code="2101"`)
-	assert.Contains(t, got, "<value>host:transfer</value>")
+	assert.Contains(t, got, "<epp:undef>host:transfer</epp:undef>")
 
 	got = roundTrip(t, c, domTransfer("a.example", "", "", "", "", "T4"))
 	assert.Contains(t, got, `code="2001"`)
-	assert.Contains(t, got, "<value>op</value>")
+	assert.Contains(t, got, "<epp:undef>op</epp:undef>")
 	got = roundTrip(t, c, domTransfer("a.example", "steal", "", "", "", "T5"))
 	assert.Contains(t, got, `code="2001"`)
-	assert.Contains(t, got, "<value>steal</value>")
+	assert.Contains(t, got, "<epp:undef>steal</epp:undef>")
 
 	require.Contains(t, roundTrip(t, c, domCreate("plain.example", "T6")), `code="1000"`)
 	got = roundTrip(t, c, domInfo("plain.example", "", "", "T7"))

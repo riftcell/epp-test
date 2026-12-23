@@ -43,6 +43,15 @@ func (r *Registry) changeServerStatus(domain, status string, set bool) error {
 		if !contains(d.Statuses, status) {
 			return errf(KindPolicy, status, "status is not set")
 		}
+		if d.RegistryLock && contains(d.LockAdded, status) {
+			return errf(KindPolicy, status, "status is held by registry lock, use unlock")
+		}
+		if d.Case != nil && d.Case.HoldAdded && status == "serverHold" {
+			return errf(KindPolicy, status, "status is held by verification case")
+		}
+		if d.Suspended && d.HoldAdded && status == "serverHold" {
+			return errf(KindPolicy, status, "status is held by suspension, use reinstate")
+		}
 		nd.Statuses = slices.DeleteFunc(nd.Statuses, func(s string) bool { return s == status })
 	}
 	r.unlinkDomain(d)
@@ -60,6 +69,6 @@ func (r *Registry) changeServerStatus(domain, status string, set bool) error {
 		}
 		text = r.pollText("status", text, map[string]string{"name": nd.Name, "date": ymd(now), "registrar": nd.ClID, "status": status, "action": action})
 	}
-	r.pollTo(PollStatus, nd.ClID, text, nil, now)
+	r.pollTo(PollStatus, PollEventData{Class: "status", Domain: nd.Name, Statuses: []string{status}}, nd.ClID, text, nil, now)
 	return nil
 }

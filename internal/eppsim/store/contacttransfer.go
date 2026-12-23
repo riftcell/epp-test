@@ -21,8 +21,9 @@ func (r *Registry) notifyContactTransferLocked(c *Contact, text string, at time.
 	if r.hasPollTemplate("contact_transfer") {
 		text = r.pollText("contact_transfer", text, map[string]string{"name": c.ID, "date": ymd(at), "registrar": c.Transfer.ReID, "status": string(c.Transfer.Status)})
 	}
-	r.enqueueLocked(c.Transfer.AcID, Message{QDate: at, Text: text, Transfer: &v}, at)
-	r.enqueueLocked(c.Transfer.ReID, Message{QDate: at, Text: text, Transfer: &v}, at)
+	ev := PollEventData{Class: "contact_transfer", Domain: c.ID, Transfer: &v}
+	r.enqueueEvent(c.Transfer.AcID, Message{QDate: at, Text: text, Transfer: &v}, ev, at)
+	r.enqueueEvent(c.Transfer.ReID, Message{QDate: at, Text: text, Transfer: &v}, ev, at)
 }
 
 // contactPendingLocked finds the contact and checks a transfer is pending. Caller holds r.mu.
@@ -55,6 +56,9 @@ func (r *Registry) ContactTransferRequest(clID, id, authInfo string) (TransferVi
 	}
 	if c.ClID == clID {
 		return TransferView{}, errf(KindNotEligible, id, "the requesting registrar already sponsors this contact")
+	}
+	if c.AuthInfo == "" {
+		return TransferView{}, errf(KindAuthInfo, "contact:authInfo", "invalid authorization information")
 	}
 	if authInfo == "" {
 		return TransferView{}, errf(KindMissing, "contact:authInfo", "authInfo is required for a transfer request")

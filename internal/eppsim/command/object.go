@@ -333,9 +333,16 @@ type DomainAuthInfo struct {
 	PW *string `xml:"urn:ietf:params:xml:ns:domain-1.0 pw"`
 }
 
-// DomainHostAttr is a domain:hostAttr element; only its presence matters (hostAttr gets 2102, D-09).
+// DomainHostAddr is a domain:hostAddr element.
+type DomainHostAddr struct {
+	IP    string `xml:"ip,attr"`
+	Value string `xml:",chardata"`
+}
+
+// DomainHostAttr is a domain:hostAttr element (inline nameserver); without hostAttr mode it gets 2102.
 type DomainHostAttr struct {
-	HostName string `xml:"urn:ietf:params:xml:ns:domain-1.0 hostName"`
+	HostName string           `xml:"urn:ietf:params:xml:ns:domain-1.0 hostName"`
+	HostAddr []DomainHostAddr `xml:"urn:ietf:params:xml:ns:domain-1.0 hostAddr"`
 }
 
 // DomainNS is a domain:ns element.
@@ -353,6 +360,10 @@ func (n *DomainNS) normalise() {
 	}
 	for i := range n.HostAttr {
 		trim(&n.HostAttr[i].HostName)
+		for j := range n.HostAttr[i].HostAddr {
+			trim(&n.HostAttr[i].HostAddr[j].IP)
+			trim(&n.HostAttr[i].HostAddr[j].Value)
+		}
 	}
 }
 

@@ -29,8 +29,8 @@ type proxyFlags struct {
 	Upstream, Cert, Key, CA, Record, Addr string
 	AllowNonLoopback                      bool
 	// simulator-only settings that conflict with proxy mode
-	Fixtures, Replay, Seed, Profile, ProfileFile, FaultProfile, AdminAddr, Mode string
-	ReplayStrict, FaultFlagsSet                                                 bool
+	Fixtures, Replay, Seed, Profile, ProfileFile, FaultProfile, FaultProfileYAML, SeedYAML, SplitWrites, AdminAddr, Mode string
+	ReplayStrict, FaultFlagsSet                                                                                          bool
 	// SimFlagsSet lists explicitly set simulator-only flags (names without dashes, simOnlyFlags order).
 	SimFlagsSet []string
 }
@@ -58,6 +58,9 @@ var simOnlyFlags = []struct{ Flag, Env string }{
 	{"transfer-window", envTransferWindow},
 	{"poll-piggyback", envPollPiggyback},
 	{"admin-token", envAdminToken},
+	{"tls-cert", envTLSCert},
+	{"tls-key", envTLSKey},
+	{"ca-file", envCAFile},
 	{"mode", ""}, // only "mode stateful" lands here; stateless is rejected via proxyFlags.Mode
 	{"", envAuthUsers},
 }
@@ -115,7 +118,10 @@ func validateProxy(f proxyFlags) error {
 	conflict(f.Profile != "" && f.Profile != "generic", "profile")
 	conflict(f.ProfileFile != "", "profile-file")
 	conflict(f.FaultProfile != "", "fault-profile")
-	conflict(f.FaultFlagsSet, "fault flags (--connect-delay, --login-mode, --login-fail-count, --response-delay, --disconnect-after, --malformed-frame, --fault-mismatch)")
+	conflict(f.FaultProfileYAML != "", "fault-profile-yaml")
+	conflict(f.SeedYAML != "", "seed-yaml")
+	conflict(f.SplitWrites != "", "split-writes")
+	conflict(f.FaultFlagsSet, "fault flags (--connect-delay, --login-mode, --login-fail-count, --response-delay, --disconnect-after, --malformed-frame, --fault-mismatch, --split-writes)")
 	conflict(f.AdminAddr != "", "admin-addr")
 	conflict(f.Mode == "stateless", "mode stateless")
 	for _, n := range f.SimFlagsSet {

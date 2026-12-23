@@ -9,6 +9,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/riftcell/epp-test/internal/rrisim"
+	"github.com/riftcell/epp-test/pkg/fault"
 )
 
 // testingT is the minimal *testing.T surface the mock server constructors
@@ -60,6 +63,41 @@ type MockRRIServer struct {
 	conn   net.Conn // active connection, for DropConnection
 
 	stidCounter atomic.Int64 // monotonic counter for unique STIDs
+
+	mismatchMu sync.Mutex
+	mismatch   *fault.FaultEngine // nil unless SetFaultMismatch was called
+}
+
+// SetFaultMismatch makes scripted CHECK and INFO responses report a different name than requested. selector uses
+// the fault_mismatch syntax ("domain:info", "domain:*", "*:check", "*"). Matching requests get `Domain:`,
+// `Domain-Ace:` and `Handle:` lines of the scripted response prefixed with "mismatch-"; responses without such
+// lines and all other actions are sent unchanged. An empty selector disables the fault. Never calling it leaves
+// the bytes identical to earlier versions.
+func (s *MockRRIServer) SetFaultMismatch(selector string) {
+	s.mismatchMu.Lock()
+	defer s.mismatchMu.Unlock()
+	if selector == "" {
+		s.mismatch = nil
+		return
+	}
+	s.mismatch = fault.NewFaultEngine(fault.FaultProfile{FaultMismatch: selector}, fault.WithFraming(fault.FramingRRI))
+}
+
+// scriptedMismatch applies the mismatch fault to a scripted []byte response when it is armed and matches.
+func (s *MockRRIServer) scriptedMismatch(fields map[string][]string, raw []byte, item any) any {
+	resp, ok := item.([]byte)
+	if !ok {
+		return item
+	}
+	s.mismatchMu.Lock()
+	defer s.mismatchMu.Unlock()
+	if s.mismatch == nil {
+		return item
+	}
+	if act, _ := s.mismatch.OnCommand(rrisim.ClassifyCommand(fields), string(raw)); act != fault.ActionMismatch {
+		return item
+	}
+	return MismatchScripted(fields, resp, false)
 }
 
 // NewMockRRIServer creates a new in-process RRI mock server for the given test.
@@ -256,6 +294,7 @@ func (s *MockRRIServer) handleConn(ctx context.Context, conn net.Conn) {
 			case <-ctx.Done():
 				return
 			case item := <-s.Expect:
+				item = s.scriptedMismatch(fields, frame, item)
 				if err := s.dispatch(conn, item); err != nil {
 					return
 				}

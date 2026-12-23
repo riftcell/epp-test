@@ -6,6 +6,10 @@ name: negative_tests
 rfc: "RFC 5730 §3 result codes"
 matrix: [internetx, nicat, eurid]
 
+# bad_param deliberately sends a schema-invalid request (period 999 exceeds the schema maximum of 99) to
+# provoke 2306, so client schema validation is off for this scenario.
+validate: off
+
 steps:
   # 2302: object exists — attempt to create a domain that already exists.
   - name: duplicate_create

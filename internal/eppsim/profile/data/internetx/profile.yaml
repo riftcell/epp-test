@@ -38,3 +38,20 @@ fees:
     prefix: "premium-"
     amount: "500.00"
     rules: [internetx.fee.premium]
+lifecycle_defaults:
+  poll_format:      {value: profile, rules: [internetx.pollformat.default]}
+  grace:            {value: true,      rules: [internetx.lifecycle.add-grace]}
+  add_grace:        {value: 120h,      rules: [internetx.lifecycle.add-grace]}
+  renew_grace:      {value: 120h,      rules: [internetx.lifecycle.renew-grace]}
+  auto_renew_grace: {value: 720h,      rules: [internetx.lifecycle.autorenew-grace]}
+  transfer_grace:   {value: 120h,      rules: [internetx.lifecycle.transfer-grace]}
+  exdate_mode:      {value: autorenew, rules: [internetx.lifecycle.exdate-mode]}
+  transfer_lock:    {value: 1440h,     rules: [internetx.lifecycle.transfer-lock]}
+  transfer_window:  {value: 120h,      rules: [internetx.lifecycle.transfer-window]}
+  rgp:              {value: true,      rules: [internetx.lifecycle.rgp]}
+  host_attr:        {value: true,      rules: [internetx.hostattr.default]}
+  rules: [internetx.restore.mode]
+poll_format:
+  mapped: [domain_transfer, purge, quarantine_purge, restore, pending_action, status, registry_lock, registry_unlock, suspend, reinstate, expiry, autorenew]
+  unmapped: [contact_transfer, contact_cleanup, verification_open, verification_hold, verification_close, verification_delete]
+  rules: [internetx.pollformat.job]

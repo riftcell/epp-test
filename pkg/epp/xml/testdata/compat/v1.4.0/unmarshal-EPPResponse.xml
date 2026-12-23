@@ -1,0 +1,1 @@
+<epp:response xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:result code="2302"><epp:msg>Object exists</epp:msg><epp:extValue><epp:reason>already registered</epp:reason></epp:extValue></epp:result></epp:response>

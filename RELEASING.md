@@ -12,7 +12,7 @@ Pushing a tag `vX.Y.Z` or `vX.Y.Z-rc.N` starts `release.yml`, the single publish
 - `checks` runs the reusable `ci.yml`.
 - `publish` builds the `linux/amd64` and `linux/arm64` image and pushes only the version tag `riftcell/epp-mock:vX.Y.Z`. It never pushes `latest`. An already published version tag is not rebuilt.
 - `verify` pulls the image by digest without logging in, checks `--version` and the `org.opencontainers.image.version` label, both platforms, runs the arm64 binary, runs `scripts/smoke-image.sh` in both modes and the eppmock Testcontainers tests against the published image.
-- `promote`, `module-tag`: stable only. A stable `vX.Y.Z` moves `:latest` to the verified digest and pushes the module tag `testcontainers/eppmock/v<ModuleVersion>` (for the current release `testcontainers/eppmock/v0.3.0`, taken from `eppmock.ModuleVersion`, never `v1.4.0`).
+- `promote`, `module-tag`: stable only. A stable `vX.Y.Z` moves `:latest` to the verified digest and pushes the module tag `testcontainers/eppmock/v<ModuleVersion>` (for the current release `testcontainers/eppmock/v0.4.0`, taken from `eppmock.ModuleVersion`, never `v1.5.0`). While `testcontainers/eppmock/go.mod` still has a `replace` for the root module, `module-tag` logs a notice and skips without failing; see [Two-step eppmock module tag](#two-step-eppmock-module-tag).
 - `gh-release` creates the GitHub release with the notes taken from the CHANGELOG section.
 - `overview` syncs `docs/dockerhub.md` to the Docker Hub repository overview.
 
@@ -59,9 +59,9 @@ Before releasing, date the CHANGELOG heading (`## vX.Y.Z - YYYY-MM-DD`) and merg
 
 ## Pre-release (rc)
 
-    make release VERSION=1.4.0-rc.1
+    make release VERSION=1.5.0-rc.1
 
-The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG carry the BASE version (1.4.0), and the CHANGELOG may still say `## Unreleased (v1.4.0)`. The image `--version` output and the OCI version label carry the full `1.4.0-rc.1`. `--local` refuses an rc version.
+The VERSION file, `eppmock.ReleaseVersion` and the CHANGELOG carry the BASE version (1.5.0), and the CHANGELOG may still say `## Unreleased (v1.5.0)`. The image `--version` output and the OCI version label carry the full `1.5.0-rc.1`. `--local` refuses an rc version.
 
 ## Recovery
 
@@ -84,14 +84,26 @@ If the workflow cannot be used:
 This runs the full publish from your machine, in this order, asking before each push:
 
 - a. create and push the app tag (the push also starts `release.yml`, so the script cancels that run with `gh run cancel` right after the push, or tells you to cancel it manually, to avoid two publishers racing);
-- b. `make docker-release VERSION=X.Y.Z` (for example `make docker-release VERSION=1.4.0`), which builds `riftcell/epp-mock:vX.Y.Z` (for example `riftcell/epp-mock:v1.4.0`) and `latest` and checks `--version` and the version label (no push);
+- b. `make docker-release VERSION=X.Y.Z` (for example `make docker-release VERSION=1.5.0`), which builds `riftcell/epp-mock:vX.Y.Z` (for example `riftcell/epp-mock:v1.5.0`) and `latest` and checks `--version` and the version label (no push);
 - c. `make docker-push VERSION=X.Y.Z` (skipped when the tag is already published and you agree);
 - d. remove the local image and run `make test-testcontainers` with `EPPMOCK_IMAGE` unset so the published image is pulled;
-- e. create and push the module tag `testcontainers/eppmock/v<ModuleVersion>` (v0.3.0 for the current release);
+- e. create and push the module tag `testcontainers/eppmock/v<ModuleVersion>` (v0.4.0 for the current release). `scripts/eppmock-tag-guard.sh` runs first: while the `replace` is present this step prints `SKIPPING module tag (replace present)` and continues, and any other guard failure aborts;
 - f. create the GitHub release (`gh release create`, notes from the CHANGELOG), or print the releases URL when `gh` is missing;
 - g. `scripts/dockerhub-overview.sh sync --repo riftcell/epp-mock`.
 
 Needs `docker login`, and `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` exported for step g. The module tag comes after the image check so no module version points at an image that is not yet on Docker Hub.
+
+## Two-step eppmock module tag
+
+The `testcontainers/eppmock` module cannot be tagged while its `go.mod` replaces the root module with a local path, because consumers could not build it. So the module tag is a second step, after the root release.
+
+1. Step 1: the root stable tag `v1.5.0` is pushed with `replace github.com/riftcell/epp-test => ../..` still in `testcontainers/eppmock/go.mod`. The `module-tag` job runs `scripts/eppmock-tag-guard.sh`, sees exit 10, logs a notice and does not tag. The job result is success, so `gh-release` and `overview` still run.
+2. Step 2, after the stable release is published: open a follow-up PR that removes the `replace` and its comment, sets `require github.com/riftcell/epp-test v1.5.0`, and runs `cd testcontainers/eppmock && go mod tidy` against the public proxy. The proxy can lag a few minutes behind a fresh tag: retry. Never commit a pseudo-version or an rc. Merge the PR to `main`.
+3. Then run `gh workflow run eppmock-tag.yml --ref main` and watch it. The workflow only runs from `main`, requires HEAD to be the `origin/main` tip, runs the guard, builds and vets the module with `GOWORK=off GOFLAGS=-mod=readonly` (retrying for proxy lag) and tags `testcontainers/eppmock/v0.4.0` (the `eppmock.ModuleVersion`). An existing tag at the same commit is a no-op; at a different commit it fails.
+
+`scripts/eppmock-tag-guard.sh [--soft]` exits 0 when ready, 10 when a `replace` for the root module is present, and 1 for any other failure (no root `require`, an rc or pseudo-version, or a root tag that is not on `origin`). `--soft` turns a missing root tag into a warning; `scripts/release.sh` uses it in preflight.
+
+Side effect: once the `replace` is gone, the eppmock tests and the `ci.yml` testcontainers job compile against the published root module. A later root change that eppmock needs must be released first, then required from `go.mod`.
 
 ## Docker Hub overview
 
@@ -114,8 +126,8 @@ A failure opens one issue labelled `nightly-failure` (or comments on the open on
 ## Verifying a release
 
 ```
-make verify-release VERSION=1.4.0 [ARGS="--skip-overview"]
-scripts/verify-release.sh 1.4.0-rc.1
+make verify-release VERSION=1.5.0 [ARGS="--skip-overview"]
+scripts/verify-release.sh 1.5.0-rc.1
 ```
 
 `scripts/verify-release.sh` checks a published release independently of the release workflow. Run it from a checkout of the released tag (or `main` after the dating PR), because it reads `VERSION`, `ReleaseVersion` and the CHANGELOG through `scripts/release-info.sh`. It runs in a clean environment: an empty `DOCKER_CONFIG` (logged out), a fresh `GOMODCACHE`/`GOPATH`, `GOPROXY=https://proxy.golang.org` and no `GOFLAGS`/`GOPRIVATE`. The checks, each printing `PASS <name>`:
@@ -128,7 +140,7 @@ scripts/verify-release.sh 1.4.0-rc.1
 6. `github-release`: the release exists, is not a prerelease, and its body equals the CHANGELOG section.
 7. `overview`: `scripts/dockerhub-overview.sh readback --strict` matches `docs/dockerhub.md` (`--skip-overview` to skip).
 
-rc mode (`1.4.0-rc.1`) asserts the release is a prerelease, the module tag `testcontainers/eppmock/v0.3.0` does not exist on `origin`, and `latest` is not the rc digest; the proxy and overview checks are skipped.
+rc mode (`1.5.0-rc.1`) asserts the release is a prerelease, the module tag `testcontainers/eppmock/v0.4.0` does not exist on `origin`, and `latest` is not the rc digest; the proxy and overview checks are skipped.
 
 ## Live proof (Phase 25)
 
@@ -146,7 +158,7 @@ Branch and pull request CI has no registry credentials and does not publish anyt
 
 ## Rollback
 
-The Go proxy entry for a module tag (`testcontainers/eppmock/v0.3.0`) is permanent; fix forward with a new module version instead of deleting it. If the stateful default breaks users, retag `latest` to the previous release and push it:
+The Go proxy entry for a module tag (`testcontainers/eppmock/v0.4.0`) is permanent; fix forward with a new module version instead of deleting it. If the stateful default breaks users, retag `latest` to the previous release and push it:
 
     docker pull riftcell/epp-mock:v1.3.0
     docker tag riftcell/epp-mock:v1.3.0 riftcell/epp-mock:latest

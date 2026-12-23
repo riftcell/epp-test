@@ -189,6 +189,26 @@ Mock policies, all deliberate:
 
 To move through the lifecycle, advance the clock with the admin `/clock` endpoint or `SimServer.SetClock` / `Advance`.
 
+### PROF-24: restore on request
+
+**Problem.** RFC 3915 allows a registry that restores a domain on the request alone, with no report step. Clients written for such a registry send `op="request"` and expect the domain back at once; the two-step flow above leaves it in pendingRestore.
+
+**Switch on.** Flag `--restore-mode=report|request` (default `report`, the two-step flow above). Env var `EPP_MOCK_RESTORE_MODE` (same values). Go option `epp.WithRestoreMode("request")` in `pkg/mock/epp`. eppmock option `eppmock.WithRestoreMode("request")` (image 1.5.0 or newer). Profile-file key `defaults: restore_mode: request`, see [profile-files.md](profile-files.md). Any other value is a startup error: exit 2 for the flag and the env var, a refusal at load for a profile file.
+
+**Lifecycle defaults.** No. The built-in profiles never change the mode, so `--lifecycle-defaults` leaves it at `report`. RGP itself is off under nicat unless you pass `--rgp`, so the mode only matters there with an explicit `--rgp`; internetx turns RGP on under `--lifecycle-defaults`.
+
+**Request and response.** In `request` mode, `rgp:restore op="request"` on a domain in redemptionPeriod answers 1000 with no `rgp:upData`, and the domain is restored at that moment (the same end state as a completed report: pendingDelete and the RGP status are gone). The extension of the request:
+
+```xml
+<extension><rgp:update xmlns:rgp="urn:ietf:params:xml:ns:rgp-1.0"><rgp:restore op="request"></rgp:restore></rgp:update></extension>
+```
+
+A later `op="report"` finds a domain that is not in pendingRestore and answers 2304. Everything else, including the result codes above and the report validation, is unchanged. In `report` mode nothing changes: the request answers 1000 with `pendingRestore`.
+
+**Poll message.** None.
+
+**Source and confidence.** Ledger rules `nicat.restore.mode` and `internetx.restore.mode`, confidence `guess`: no source documents which mode those registries use, so the default stays `report`. RFC 3915 for the two flows. Sample: `TestRestoreOnRequest` in [`examples/admin/nicat_internetx_hostattr_test.go`](../examples/admin/nicat_internetx_hostattr_test.go).
+
 ## Grace periods and expiry (opt-in)
 
 Everything in this section is off by default; with no lifecycle flag the mock behaves exactly as v1.3. Settings: `--grace` (needs `--rgp`), `--add-grace`, `--renew-grace`, `--autorenew-grace`, `--transfer-grace`, `--exdate-mode off|autorenew|expire` and `--transfer-lock`; see [config-reference.md](config-reference.md). All of it runs on the virtual clock and applies to the stateful mode only.
@@ -224,9 +244,39 @@ RFC 3915 leaves the operations allowed in each period and the period lengths to 
 - Server actions leave `upID` unchanged and set `upDate` to the event time (assumption A5).
 - Server-initiated deletes are not carried through a seed: a seeded `pendingDelete` domain purges with the normal (client-delete) host policy.
 
-Calling `Advance`/`AdvanceBy`/`SetClock` settles all due events when a lifecycle option is on (assumption A1); with every option off, State after Advance is unchanged. Moving the clock in one jump or in many steps gives the same state and the same poll messages.
+Clock moves settle due events (assumption A1, resolved in v1.5): `Advance`, `AdvanceBy` and `SetClock` settle every registry whenever a transfer window (the CLI default of 15s included) or any lifecycle option is on; with every option off, including `--transfer-window=0`, they behave as in v1.4. `Settle()` applies due events explicitly (see [Settle](how-to-seed-and-reset.md#settle)). Moving the clock in one jump or in many steps gives the same state and the same poll messages.
 
-Working assumptions A1 to A7 are recorded in [TODO.md](TODO.md) for review. A7: a grace duration of `0` means the ICANN-style default while `--grace` is on; negative values are rejected.
+### Reviewed assumptions A1 to A7
+
+| Assumption | Outcome | Source |
+|---|---|---|
+| A1 | Resolved in v1.5: `Advance`, `AdvanceBy` and `SetClock` settle due events whenever a transfer window or any lifecycle option is on; `Settle()` applies them explicitly | the settle behaviour described above |
+| A2 | Kept: one `rgpStatus` element per open window, repeated when several are open; schema validation is planned with XSD validation | RFC 3915 section 4.1.2 (rgp infData) |
+| A3 | Kept as mock policy, confidence guess: subordinate hosts of a purged domain that nothing else references are deleted, referenced ones lose their addresses | no source found |
+| A4 | Kept: an immediate-purge expiry emits the expiry message, then the purge message; ordering only | no source found; mock convention |
+| A5 | Kept, confidence guess: server-initiated actions leave `upID` unchanged and set `upDate` to the event time | RFC 5731 section 3.1.2 (upID is the last updating client; registries differ) |
+| A6 | Promoted: expiry closes a pending transfer as `serverCancelled` | RFC 5731 section 3.1.3 (trStatus) and the eppcom trStatusType values |
+| A7 | Changed in v1.5: `0` still means the ICANN default length while `--grace` is on; `none` disables a window; other negative values are rejected; an explicit `0` beats a profile default | this release: flags, env vars and profile files accept `none` |
+
+### Lifecycle defaults and none
+
+Quarantine (EURid style) is a separate mechanism and not RGP: see [how-to-eurid-deletion.md](how-to-eurid-deletion.md).
+
+`--lifecycle-defaults` (env `EPP_MOCK_LIFECYCLE_DEFAULTS`, Go option `epp_mock.WithLifecycleDefaults()`, eppmock option `WithLifecycleDefaults()`, which needs image 1.5.0 or later) applies the lifecycle default set of the built-in profile. It needs a built-in profile and stateful mode; otherwise the CLI exits 2. Without it nothing changes.
+
+Precedence, per setting: an explicit flag, env var or option (including `0` and `none`) beats the profile file `defaults:`, which beats the built-in set of the file's `base:`, which beats off.
+
+The startup log prints one line per value, `lifecycle: <setting>=<value> (<source>)`, where the source is `flag`, `env`, `profile-file`, `lifecycle-defaults:<profile>` or `default`.
+
+`none` disables a window. It works for `--add-grace`, `--renew-grace`, `--autorenew-grace`, `--transfer-grace`, `--transfer-lock`, `--delete-grace`, `--rgp-redemption`, `--rgp-pending-delete` and `--rgp-pending-restore`, in the matching env vars, in profile files (the grace durations, `transfer_lock`, `delete_grace`) and as `GraceNone` in the Go and eppmock options. For the `rgp-*` durations, `none` means a zero-length period: the domain passes through that state at the same event.
+
+In the Go and eppmock options a zero argument means "not set". To ask for the ICANN default length explicitly, pass the literal length, for example `5*24*time.Hour`.
+
+```sh
+mock-epp-server --profile=internetx --mode=stateful --lifecycle-defaults --add-grace=none
+```
+
+This starts the internetx set with the add grace switched off; the startup log shows `lifecycle: add-grace=none (flag)` and the other values with source `lifecycle-defaults:internetx`.
 
 ## Seeding
 

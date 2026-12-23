@@ -93,6 +93,8 @@ func greetingAt(now time.Time) []byte {
 			`<objURI>urn:ietf:params:xml:ns:contact-1.0</objURI>`+
 			`<objURI>urn:ietf:params:xml:ns:host-1.0</objURI>`+
 			`</svcMenu>`+
+			`<dcp><access><all/></access><statement><purpose><admin/><prov/></purpose>`+
+			`<recipient><ours/><public/></recipient><retention><stated/></retention></statement></dcp>`+
 			`</greeting>`+
 			`</epp>`,
 		now.UTC().Format(time.RFC3339),

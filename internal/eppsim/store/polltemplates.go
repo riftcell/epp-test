@@ -21,6 +21,21 @@ var PollTemplateClasses = map[string][]string{
 	"status":           {"name", "date", "registrar", "status", "action"},
 	"domain_transfer":  {"name", "date", "registrar", "status"},
 	"contact_transfer": {"name", "date", "registrar", "status"},
+	// status in the registry classes is the comma-joined statuses added or removed by the call.
+	"registry_lock":   {"name", "date", "registrar", "status"},
+	"registry_unlock": {"name", "date", "registrar", "status"},
+	"suspend":         {"name", "date", "registrar"},
+	"reinstate":       {"name", "date", "registrar"},
+	"contact_cleanup": {"id", "date", "registrar"},
+	// quarantine_purge is sent when a quarantine ends; it is always queued and not a --poll-events class.
+	"quarantine_purge": {"name", "date", "registrar"},
+	// pending_action is a template class only; it is not a --poll-events class.
+	"pending_action": {"name", "date", "registrar", "action", "result"},
+	// verification_* classes are the four steps of a verification case; they are always queued.
+	"verification_open":   {"domain", "registrar", "opened", "deactivation", "deletion"},
+	"verification_hold":   {"domain", "registrar", "opened", "deactivation", "deletion"},
+	"verification_close":  {"domain", "registrar", "opened", "deactivation", "deletion"},
+	"verification_delete": {"domain", "registrar", "opened", "deactivation", "deletion"},
 }
 
 var placeholderRE = regexp.MustCompile(`\{[a-z_]+\}`)

@@ -59,3 +59,44 @@ func TestCINoRegistrySecrets(t *testing.T) {
 		}
 	}
 }
+
+// jobSection returns the text of one top-level job in ci.yml (up to the next job).
+func jobSection(t *testing.T, raw, job string) string {
+	t.Helper()
+	re := regexp.MustCompile(`(?m)^  ` + regexp.QuoteMeta(job) + `:\n((?:(?:    .*)?\n)*)`)
+	m := re.FindStringSubmatch(raw)
+	if m == nil {
+		t.Fatalf("ci.yml has no job %q", job)
+	}
+	return m[1]
+}
+
+func TestCIGoFloorJob(t *testing.T) {
+	_, raw := loadWorkflow(t, "ci.yml")
+	sec := jobSection(t, raw, "go-floor")
+	for _, want := range []string{
+		"GOTOOLCHAIN: local",
+		"go-version: '1.26.0'",
+		"cache: false",
+		`"$(go env GOVERSION)" = go1.26.0`,
+		"go build ./pkg/mock/epp/...",
+		"go test -tags unit -count=1 ./pkg/mock/epp/...",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("go-floor job missing %q", want)
+		}
+	}
+	if strings.Contains(sec, "govulncheck") {
+		t.Error("go-floor job must not run govulncheck (go1.26.0 stdlib has known vulnerabilities)")
+	}
+}
+
+func TestCIToolchainPinJob(t *testing.T) {
+	_, raw := loadWorkflow(t, "ci.yml")
+	sec := jobSection(t, raw, "toolchain-pin")
+	for _, want := range []string{"go-version-file: go.mod", "cache: false", "go env GOVERSION", `$1=="toolchain"`} {
+		if !strings.Contains(sec, want) {
+			t.Errorf("toolchain-pin job missing %q", want)
+		}
+	}
+}

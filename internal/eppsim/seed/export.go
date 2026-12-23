@@ -15,7 +15,7 @@ func dateStr(t time.Time) DateSpec {
 }
 
 func maskAuth(s string, mask bool) string {
-	if mask {
+	if mask && s != "" {
 		return MaskedAuthInfo
 	}
 	return s
@@ -73,8 +73,27 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 			sd.DSData = append(sd.DSData, DSData{KeyTag: r.KeyTag, Alg: r.Alg, DigestType: r.DigestType, Digest: r.Digest})
 		}
 		sd.MaxSigLife = d.MaxSigLife
+		for _, a := range d.NSAttr {
+			sd.NSAttr = append(sd.NSAttr, HostAttr{Name: a.Name, Addrs: a.Addrs})
+		}
+		sd.Withdrawn, sd.ZD = d.Withdrawn, d.ZD
+		sd.RegistryLock, sd.Suspended = d.RegistryLock, d.Suspended
+		if d.RegistryLock && len(d.LockAdded) < 3 {
+			sd.RegistryLockOwned = d.LockAdded
+		}
+		sd.HoldPreset = d.Suspended && !d.HoldAdded
 		if d.RGP != nil {
 			sd.RGP = &RGP{Status: d.RGP.Status, ResTime: dateStr(d.RGP.ResTime), PendingDeleteStart: dateStr(d.RGP.PDStart)}
+		}
+		sd.ScheduledDelete = dateStr(d.ScheduledDelete)
+		if d.Quarantine != nil {
+			sd.Quarantine = &SeedQuarantine{Start: dateStr(d.Quarantine.Start), End: dateStr(d.Quarantine.End)}
+		}
+		if c := d.Case; c != nil {
+			sd.Case = &SeedCase{
+				Opened: dateStr(c.Opened), Deactivation: dateStr(c.Deactivate), Deletion: dateStr(c.Delete),
+				Held: c.Held, HoldAdded: c.HoldAdded,
+			}
 		}
 		for _, w := range d.Grace {
 			sd.Grace = append(sd.Grace, GraceWindow{Type: w.Kind, End: dateStr(w.End)})
@@ -93,13 +112,13 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 		if months%12 == 0 {
 			period = strconv.Itoa(months/12) + "y"
 		}
-		out.Transfers = append(out.Transfers, Transfer{Domain: t.Domain, To: t.ReID, ReDate: dateStr(t.ReDate), Period: period})
+		out.Transfers = append(out.Transfers, Transfer{Domain: t.Domain, To: t.ReID, ReDate: dateStr(t.ReDate), Period: period, Ext: seedExt(t.Ext), NackReason: t.NackReason})
 	}
 	for _, t := range snap.ContactTransfers {
 		out.ContactTransfers = append(out.ContactTransfers, ContactTransfer{Contact: t.Contact, To: t.ReID, ReDate: dateStr(t.ReDate)})
 	}
 	for _, m := range snap.Messages {
-		sm := Message{ClID: m.ClID, QDate: dateStr(m.QDate), Msg: m.Text, ResData: m.ResData}
+		sm := Message{ClID: m.ClID, QDate: dateStr(m.QDate), Msg: m.Text, ResData: m.ResData, Ext: m.Ext}
 		if m.ID != 0 {
 			sm.ID = strconv.Itoa(m.ID)
 		}
@@ -113,9 +132,27 @@ func FromSnapshot(snap store.Snapshot, mask bool) *Seed {
 			sm.Transfer.Object = "contact"
 		}
 		if p := m.Pan; p != nil {
-			sm.Pan = &PanData{Name: p.Name, Result: p.Result, Date: dateStr(p.Date)}
+			sm.Pan = &PanData{Name: p.Name, Result: p.Result, Date: dateStr(p.Date), ClTRID: p.ClTRID, SvTRID: p.SvTRID}
 		}
 		out.Messages = append(out.Messages, sm)
+	}
+	for _, p := range snap.Pending {
+		out.Pending = append(out.Pending, PendingInfo{Domain: p.Domain, Kind: p.Kind, Requester: p.Requester,
+			ClTRID: p.ClTRID, SvTRID: p.SvTRID, At: dateStr(p.At)})
+	}
+	return out
+}
+
+func seedExt(e *store.SnapTransferExt) *TransferExt {
+	if e == nil {
+		return nil
+	}
+	out := &TransferExt{NS: e.NS, Registrant: e.Registrant, NSEntry: e.NSEntry}
+	for _, a := range e.NSAttr {
+		out.NSAttr = append(out.NSAttr, HostAttr{Name: a.Name, Addrs: a.Addrs})
+	}
+	for _, c := range e.Contacts {
+		out.Contacts = append(out.Contacts, DomainContact{Type: c.Type, ID: c.ID})
 	}
 	return out
 }

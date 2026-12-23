@@ -184,11 +184,19 @@ func ctlHasDomain(t *testing.T, s *Server) bool {
 
 func TestAdvanceSettleDefaultUnchanged(t *testing.T) {
 	cfg := ctlCfg(mustSeed(t, ctlPDSeedYAML))
+	s := New(cfg)
+	_, err := s.Advance(time.Hour)
+	require.NoError(t, err)
+	assert.True(t, ctlHasDomain(t, s), "all lifecycle options off: Advance does not settle (v1.4 behaviour)")
+}
+
+func TestAdvanceSettlesWithDeleteGraceOnly(t *testing.T) {
+	cfg := ctlCfg(mustSeed(t, ctlPDSeedYAML))
 	cfg.DeleteGrace = 24 * time.Hour
 	s := New(cfg)
 	_, err := s.Advance(time.Hour)
 	require.NoError(t, err)
-	assert.True(t, ctlHasDomain(t, s), "default config: State shows the unapplied pendingDelete domain")
+	assert.False(t, ctlHasDomain(t, s), "delete grace on: due purge applied by Advance")
 }
 
 func TestAdvanceSettlesWhenLifecycleActive(t *testing.T) {

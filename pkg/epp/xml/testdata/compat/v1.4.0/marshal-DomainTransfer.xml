@@ -1,0 +1,1 @@
+<epp:transfer xmlns:epp="urn:ietf:params:xml:ns:epp-1.0" op="request"><domain:transfer xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>example.com</domain:name><domain:authInfo><domain:pw>secret123</domain:pw></domain:authInfo></domain:transfer></epp:transfer>

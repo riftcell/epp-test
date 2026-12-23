@@ -1,0 +1,68 @@
+# Manual proof that the documented GitHub Actions `services:` block works on a real
+# runner: both containers must be healthy before the steps start, the EPP server must
+# send a greeting over TLS and the RRI server must accept a login and logout.
+# Run it by hand against a published image tag. The services block below must stay
+# identical to the snippet in docs/how-to-docker-mock.md (a unit test compares them).
+name: services-smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Image to run as EPP and RRI services (for example riftcell/epp-mock:v1.5.0-rc.1)"
+        required: true
+        default: riftcell/epp-mock:latest
+
+permissions:
+  contents: read
+
+jobs:
+  services-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      epp-mock:
+        image: ${{ inputs.image }}
+        ports: ["7700:7700"]
+      rri-mock:
+        image: ${{ inputs.image }}
+        ports: ["7701:7701"]
+        options: --entrypoint /mock-rri-server
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Containers were healthy before the steps started
+        run: |
+          set -euo pipefail
+          docker ps --filter "ancestor=${{ inputs.image }}" --format '{{.Names}} {{.Status}}' | tee ps.out
+          test "$(grep -c '(healthy)' ps.out)" -eq 2
+
+      - name: EPP greeting over TLS
+        run: |
+          set -euo pipefail
+          out=$( (sleep 3) | timeout 10 openssl s_client -connect 127.0.0.1:7700 -quiet 2>/dev/null | head -c 8192 | tr -d '\0' ) || true
+          echo "$out"
+          echo "$out" | grep -q '<greeting'
+
+      - name: EPP login and logout
+        run: |
+          set -euo pipefail
+          EPP_HOST=127.0.0.1 EPP_PORT=7700 php docs/examples/php/epp.php | tee epp.out
+          grep -q '^greeting: ok' epp.out
+          grep -q '^login: 1000' epp.out
+          grep -q '^logout: 1500' epp.out
+
+      - name: RRI login and logout
+        run: |
+          set -euo pipefail
+          RRI_HOST=127.0.0.1 RRI_PORT=7701 php docs/examples/php/rri.php | tee rri.out
+          grep -q '^login: success' rri.out
+          grep -q '^logout: success' rri.out
+
+      - name: Container logs
+        if: failure()
+        run: |
+          docker ps -a
+          for id in $(docker ps -aq --filter "ancestor=${{ inputs.image }}"); do
+            docker logs "$id" || true
+          done

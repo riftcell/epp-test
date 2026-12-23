@@ -5,5 +5,8 @@
 // captures response fields for variable interpolation, and handles t.Cleanup
 // teardown in reverse dependency order.
 //
-// See Phase 4 for implementation.
+// The advance_clock op (params.by, a seed offset such as "+30d" or "+1y") moves the
+// registry's virtual clock through Options.Clock; without that hook the step fails
+// rather than passing silently. A scenario may list the ledger rules it exercises
+// under a top-level covers key.
 package runner

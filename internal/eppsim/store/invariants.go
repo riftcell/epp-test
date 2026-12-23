@@ -80,8 +80,37 @@ func (r *Registry) checkInvariantsLocked() error {
 		}
 		// Seeds may hold any NS count (Phase 12 D-04: command policy is not enforced on loaded data); relaxedNS is
 		// set by Load only when the snapshot contains such a domain, so unseeded registries keep the strict check.
-		if !r.relaxedNS && !nsCountOK(len(d.NS)) {
-			bad("nameserver count", "domain %s has %d nameservers", name, len(d.NS))
+		if !r.relaxedNS && !nsCountOK(len(d.NS)+len(d.NSAttr)) {
+			bad("nameserver count", "domain %s has %d nameservers", name, len(d.NS)+len(d.NSAttr))
+		}
+		if len(d.NS) > 0 && len(d.NSAttr) > 0 {
+			bad("nameserver forms", "domain %s mixes hostObj and hostAttr nameservers", name)
+		}
+		if len(d.NSAttr) > 0 && !r.hostAttr {
+			bad("hostAttr mode", "domain %s has inline nameservers but host attr mode is off", name)
+		}
+		seenA := map[string]bool{}
+		for _, a := range d.NSAttr {
+			if n, err := NormalizeName(a.Name); err != nil || n != a.Name {
+				bad("nameserver name", "domain %s inline nameserver %q is not normalised", name, a.Name)
+			}
+			if seenA[a.Name] {
+				bad("duplicate nameserver", "domain %s lists inline nameserver %q twice", name, a.Name)
+			}
+			seenA[a.Name] = true
+			for _, ip := range a.Addrs {
+				if !ip.IsValid() {
+					bad("nameserver address", "domain %s inline nameserver %q has an invalid address", name, a.Name)
+				}
+			}
+		}
+		if !r.relaxedNS {
+			if err := attrGlue(name, d.NSAttr); err != nil {
+				bad("nameserver glue", "domain %s: %v", name, err)
+			}
+		}
+		if !slices.IsSortedFunc(d.NSAttr, func(a, b HostAttr) int { return strings.Compare(a.Name, b.Name) }) {
+			bad("nameserver order", "domain %s inline nameservers not sorted", name)
 		}
 		addRef(wantC, d.Registrant, name)
 		for _, c := range d.Contacts {
@@ -132,6 +161,20 @@ func (r *Registry) checkInvariantsLocked() error {
 		if pd == d.DeleteAt.IsZero() {
 			bad("pendingDelete/DeleteAt", "domain %s pendingDelete=%v DeleteAt=%v", name, pd, d.DeleteAt)
 		}
+		if q := d.Quarantine; q != nil {
+			if !pd || d.RGP != nil || !d.DelDate.IsZero() || d.DeleteAt.IsZero() {
+				bad("quarantine", "domain %s quarantine inconsistent: pendingDelete=%v rgp=%v delDate=%v deleteAt=%v", name, pd, d.RGP != nil, d.DelDate, d.DeleteAt)
+			}
+		}
+		if d.Withdrawn && (d.ClID != r.withdrawRegistrar || r.withdrawRegistrar == "" || pd || !d.DelDate.IsZero() || d.Transfer != nil && d.Transfer.Status == TrPending) {
+			bad("withdrawn", "domain %s withdrawn inconsistent: clID=%q pendingDelete=%v delDate=%v", name, d.ClID, pd, d.DelDate)
+		}
+		if d.ZD != nil && !d.Withdrawn {
+			bad("withdrawn", "domain %s has zd without withdrawn", name)
+		}
+		if pd && !d.DelDate.IsZero() {
+			bad("scheduled delete", "domain %s has delDate %v with pendingDelete", name, d.DelDate)
+		}
 		if pd && (contains(d.Statuses, "clientDeleteProhibited") || contains(d.Statuses, "serverDeleteProhibited")) {
 			bad("pendingDelete combination", "domain %s", name)
 		}
@@ -148,6 +191,9 @@ func (r *Registry) checkInvariantsLocked() error {
 			if s == "ok" || s == "linked" || s == "inactive" {
 				bad("derived status", "contact %s stores %q", id, s)
 			}
+		}
+		if c.Case != nil {
+			bad("derived status", "contact %s stored with a derived case view", id)
 		}
 		if c.Linked {
 			bad("derived status", "contact %s stored with Linked=true", id)
@@ -252,6 +298,21 @@ func (r *Registry) checkInvariantsLocked() error {
 		bad("nextPurge", "nextPurge %v but earliest domain deadline at %v", r.nextPurge, earliest)
 	}
 
+	// 8b. verification cases
+	for _, name := range domainNames {
+		c := r.domains[name].Case
+		if c == nil {
+			continue
+		}
+		d := r.domains[name]
+		if !c.Delete.After(c.Deactivate) || c.Opened.After(c.Deactivate) {
+			bad("case", "domain %s case deadlines out of order (opened %v, deactivate %v, delete %v)", name, c.Opened, c.Deactivate, c.Delete)
+		}
+		if c.HoldAdded && (!c.Held || !contains(d.Statuses, "serverHold")) {
+			bad("case", "domain %s case owns serverHold that is not set", name)
+		}
+	}
+
 	// 9. dates
 	for _, name := range domainNames {
 		d := r.domains[name]
@@ -281,6 +342,9 @@ func (r *Registry) checkInvariantsLocked() error {
 		d := r.domains[name]
 		pt := contains(d.Statuses, "pendingTransfer")
 		open := d.Transfer != nil && d.Transfer.Status == TrPending
+		if a, ok := r.pendingActions[name]; ok && a.Kind == PendingKindTransfer {
+			open = !open // gate-pending: pendingTransfer without a record
+		}
 		if pt != open {
 			bad("pendingTransfer/record", "domain %s pendingTransfer=%v open record=%v", name, pt, open)
 		}

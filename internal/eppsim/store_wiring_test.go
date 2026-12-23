@@ -46,7 +46,7 @@ func TestDomainCreateStateful(t *testing.T) {
 
 	got = roundTrip(t, c, domCreate("EXAMPLE.Com", "C-2"))
 	assert.Contains(t, got, `code="2302"`)
-	assert.Contains(t, got, `<value>example.com</value>`)
+	assert.Contains(t, got, `<epp:undef>example.com</epp:undef>`)
 
 	got = roundTrip(t, c, objCmd("domain", "create", `<domain:name>b.example</domain:name><domain:period unit="m">12</domain:period><domain:registrant>regc1</domain:registrant>`, "C-3"))
 	assert.Contains(t, got, `<domain:exDate>2027-01-15T10:00:00Z</domain:exDate>`)

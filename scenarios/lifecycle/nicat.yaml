@@ -1,0 +1,67 @@
+# Lifecycle pack for the nicat profile under --lifecycle-defaults, run on the virtual clock.
+# The sim is seeded by nicat_eurid_test.go (two domains sponsored by another registrar).
+
+name: lifecycle_nicat
+rfc: "RFC 5731"
+matrix: [nicat]
+covers:
+  - nicat.lifecycle.exdate-mode
+  - nicat.authinfo.ttl
+
+steps:
+  # ---- authInfo validity: 21 days from when the code was set ----
+  - name: authinfo_fresh_code_request
+    op: transfer_domain
+    params:
+      name: fresh-code.example
+      op: request
+      auth_info: freshCode1
+    expect:
+      code: 1000
+
+  # The transfer completes at once, so the requesting registrar now sponsors the domain.
+  - name: authinfo_fresh_code_now_sponsored
+    op: info_domain
+    params:
+      name: fresh-code.example
+    expect:
+      code: 1000
+
+  - name: authinfo_advance_past_ttl
+    op: advance_clock
+    params:
+      by: "+22d"
+
+  - name: authinfo_old_code_refused
+    op: transfer_domain
+    params:
+      name: old-code.example
+      op: request
+      auth_info: oldCode1
+    expect:
+      code: 2202
+
+  # ---- autorenew at exDate ----
+  - name: autorenew_create
+    op: create_domain
+    params:
+      name: renew-me.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth99"
+    expect:
+      code: 1000
+
+  - name: autorenew_advance
+    op: advance_clock
+    params:
+      by: "+1y"
+
+  - name: autorenew_info
+    op: info_domain
+    params:
+      name: renew-me.example
+    expect:
+      code: 1000
+      fields:
+        ExpiresAt: "2028-03-23T00:00:00Z"

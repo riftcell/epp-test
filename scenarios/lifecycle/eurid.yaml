@@ -1,0 +1,115 @@
+# Lifecycle pack for the eurid profile under --lifecycle-defaults, run on the virtual clock.
+# The sim is seeded by nicat_eurid_test.go (two domains sponsored by another registrar).
+
+name: lifecycle_eurid
+rfc: "RFC 5731"
+matrix: [eurid]
+covers:
+  - eurid.lifecycle.exdate-mode
+  - eurid.authinfo.ttl
+  - eurid.lifecycle.quarantine
+  - eurid.renew.restore
+
+steps:
+  # ---- authInfo validity: 40 days from when the code was set ----
+  - name: authinfo_fresh_code_request
+    op: transfer_domain
+    params:
+      name: fresh-code.example
+      op: request
+      auth_info: freshCode1
+    expect:
+      codes: [1000, 1001]
+
+  - name: authinfo_advance_past_ttl
+    op: advance_clock
+    params:
+      by: "+41d"
+
+  - name: authinfo_old_code_refused
+    op: transfer_domain
+    params:
+      name: old-code.example
+      op: request
+      auth_info: oldCode1
+    expect:
+      code: 2202
+
+  # ---- expire at exDate ----
+  - name: expire_create
+    op: create_domain
+    params:
+      name: expire-me.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth99"
+    expect:
+      code: 1000
+
+  - name: expire_advance
+    op: advance_clock
+    params:
+      by: "+1y"
+
+  # Quarantine is on under the eurid set, so expiry quarantines the domain instead of purging it.
+  # The sponsor still sees it (serverHold, pendingDelete).
+  - name: expire_info_quarantined
+    op: info_domain
+    params:
+      name: expire-me.example
+    expect:
+      code: 1000
+
+  # 40 days of quarantine pass; the name is purged.
+  - name: quarantine_advance
+    op: advance_clock
+    params:
+      by: "+41d"
+
+  - name: expire_info_gone
+    op: info_domain
+    params:
+      name: expire-me.example
+    expect:
+      code: 2303
+
+  # ---- delete into quarantine, then restore by renew ----
+  - name: restore_create
+    op: create_domain
+    params:
+      name: restore-me.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth98"
+    expect:
+      code: 1000
+
+  - name: restore_delete
+    op: delete_domain
+    params:
+      name: restore-me.example
+    expect:
+      code: 1000
+
+  # the client forgets the exDate on delete; info of the quarantined domain records it again for the renew
+  - name: restore_info_quarantined
+    op: info_domain
+    params:
+      name: restore-me.example
+    expect:
+      code: 1000
+
+  - name: restore_renew
+    op: renew_domain
+    params:
+      name: restore-me.example
+      years: 1
+    expect:
+      code: 1000
+
+  - name: restore_info_active
+    op: info_domain
+    params:
+      name: restore-me.example
+    expect:
+      code: 1000

@@ -100,7 +100,9 @@ func hostInfData(h store.Host) string {
 	b.WriteString(`<host:crID>` + esc(h.CrID) + `</host:crID>`)
 	b.WriteString(`<host:crDate>` + fmtDate(h.CrDate) + `</host:crDate>`)
 	if !h.UpDate.IsZero() {
-		b.WriteString(`<host:upID>` + esc(h.UpID) + `</host:upID>`)
+		if h.UpID != "" { // upID has a 3-character minimum; system updates (clock-driven) have no updater
+			b.WriteString(`<host:upID>` + esc(h.UpID) + `</host:upID>`)
+		}
 		b.WriteString(`<host:upDate>` + fmtDate(h.UpDate) + `</host:upDate>`)
 	}
 	b.WriteString(`</host:infData>`)

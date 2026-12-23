@@ -30,7 +30,7 @@ func wellFormed(t testing.TB, b []byte) {
 
 func TestBuildExactBytes(t *testing.T) {
 	got := string(Build(Spec{Code: CodeUseError, ClTRID: "S-1", SvTRID: "mock-1", Value: "domain:info", Reason: "login required"}))
-	want := head + `<result code="2002"><msg>Command use error</msg><extValue><value>domain:info</value><reason>login required</reason></extValue></result><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`
+	want := head + `<result code="2002"><msg>Command use error</msg><extValue><value xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:undef>domain:info</epp:undef></value><reason>login required</reason></extValue></result><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`
 	assert.Equal(t, want, got)
 }
 
@@ -60,7 +60,7 @@ func TestBuildResData(t *testing.T) {
 func TestBuildCapsDetail(t *testing.T) {
 	long := strings.Repeat("a", 300)
 	got := string(Build(Spec{Code: CodeUseError, Value: long, Reason: long, SvTRID: "m"}))
-	assert.Contains(t, got, "<value>"+strings.Repeat("a", MaxDetailLen)+"</value>")
+	assert.Contains(t, got, "<epp:undef>"+strings.Repeat("a", MaxDetailLen)+"</epp:undef>")
 	assert.Contains(t, got, "<reason>"+strings.Repeat("a", MaxDetailLen)+"</reason>")
 	e := capDetail(strings.Repeat("é", 100))
 	assert.LessOrEqual(t, len(e), MaxDetailLen)
@@ -118,9 +118,14 @@ func TestBuildMsgOverride(t *testing.T) {
 
 	// Empty Msg is byte-identical to the table-driven output.
 	plain := string(Build(Spec{Code: CodeUseError, Msg: "", ClTRID: "S-1", SvTRID: "mock-1", Value: "domain:info", Reason: "login required", ResData: "<x/>"}))
-	want := head + `<result code="2002"><msg>Command use error</msg><extValue><value>domain:info</value><reason>login required</reason></extValue></result><resData><x/></resData><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`
+	want := head + `<result code="2002"><msg>Command use error</msg><extValue><value xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:undef>domain:info</epp:undef></value><reason>login required</reason></extValue></result><resData><x/></resData><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`
 	assert.Equal(t, want, plain)
 
 	unknown := string(Build(Spec{Code: 2105, Msg: "Custom", SvTRID: "m"}))
 	assert.Contains(t, unknown, `<result code="2400"><msg>Custom</msg>`)
+}
+
+func TestBuildEmptyValueHasElementChild(t *testing.T) {
+	got := string(Build(Spec{Code: 2003, SvTRID: "mock-1", Reason: "r"}))
+	assert.Contains(t, got, `<value xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:undef/></value><reason>r</reason>`)
 }

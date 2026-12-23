@@ -123,7 +123,7 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.3.0`. It defaults to `riftcell/epp-mock:v1.4.0` and returns `ErrImageTooOld` when an option is used against an image older than the option requires. See [How-To: Testcontainers](docs/how-to-testcontainers.md).
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.4.0`. It defaults to `riftcell/epp-mock:v1.5.0` and returns `ErrImageTooOld` when an option is used against an image older than the option requires. See [How-To: Testcontainers](docs/how-to-testcontainers.md).
 
 ## Test your own Go client
 
@@ -201,7 +201,9 @@ go test -tags unit ./...
 | [How-To: Domains](docs/how-to-domains.md) | Domain lifecycle: check, create, info, update, renew, transfer, delete |
 | [How-To: Contacts](docs/how-to-contacts.md) | Contact lifecycle: create, info, update, delete, domain association |
 | [How-To: Hosts](docs/how-to-hosts.md) | Host lifecycle: create subordinate nameserver, info, update glue, delete |
-| [How-To: Polling](docs/how-to-polling.md) | EPP message queue: trigger, wait, assert content, ack, verify empty |
+| [How-To: nic.at deletion and withdraw](docs/how-to-nicat-deletion.md) | nicat auto handles, empty contact passwords, scheduled delete, withdraw and verification cases |
+| [How-To: Transfers](docs/how-to-transfers.md) | InterNetX transfer payload, nackReason and foa3Notify |
+| [How-To: Polling](docs/how-to-polling.md) | EPP message queue: trigger, wait, assert content, ack, verify empty, poll formats per profile |
 | [How-To: Response Fixtures](docs/how-to-fixtures.md) | Override matched EPP responses with YAML fixtures: sequences, templates, state effects, lint |
 | [How-To: Record and Replay](docs/how-to-record-replay.md) | Import client wire logs into redacted recordings, lint them, replay them as fixtures |
 | [How-To: DENIC RRI](docs/how-to-denic-rri.md) | DENIC-specific RRI operations: TRANSIT, AUTHINFO1/AUTHINFO2, info, delete |
@@ -258,4 +260,4 @@ Unit test reports (`junit.xml`, `report.json`, `report.txt`, `report.html`) are 
 github.com/riftcell/epp-test
 ```
 
-Requires Go 1.26.12 or later.
+Requires Go 1.26 (any 1.26.x; the module pins toolchain go1.26.12 for builds inside this repository).

@@ -13,10 +13,14 @@ import (
 
 // Sentinel errors returned by the control API.
 var (
-	ErrStateless        = errors.New("stateful mode is required: the server runs with --mode stateless")
-	ErrConnectionScope  = errors.New("not available under --state-scope connection: registries are per-connection and ephemeral")
-	ErrNeedRegistrar    = errors.New("registrar is required under --state-scope registrar")
-	ErrNegativeDuration = errors.New("clock can only advance forward; use SetClock to move it back")
+	ErrStateless              = errors.New("stateful mode is required: the server runs with --mode stateless")
+	ErrConnectionScope        = errors.New("not available under --state-scope connection: registries are per-connection and ephemeral")
+	ErrNeedRegistrar          = errors.New("registrar is required under --state-scope registrar")
+	ErrRegistrarScopeRequired = errors.New("per-registrar reset needs --state-scope registrar")
+	ErrStrictAuthOff          = errors.New("strict auth is off")
+	ErrEmptyPassword          = errors.New("password must not be empty")
+	ErrEmptyLoginID           = errors.New("login id must not be empty")
+	ErrNegativeDuration       = errors.New("clock can only advance forward; use SetClock to move it back")
 
 	// ErrFixtureEffectStateless is returned by NewServer when a fixture uses effect: core in stateless mode.
 	ErrFixtureEffectStateless = errors.New("fixtures with effect: core need stateful mode: the server runs with --mode stateless")
@@ -42,6 +46,50 @@ func (s *Server) Reset() error {
 	s.resetMu.Lock()
 	defer s.resetMu.Unlock()
 	return s.resetLocked()
+}
+
+// ResetRegistrar drops one registrar's registry and closes only that registrar's sessions (D-03).
+// The next login builds a fresh registry from the shared baseline. A registrar that never logged in is a no-op (D-05).
+// Fixture counters for that login restart; svTRID, the clock, the baseline and the fault profile are untouched.
+func (s *Server) ResetRegistrar(clID string) error {
+	if s.stateless() {
+		return ErrStateless
+	}
+	if s.cfg.StateScope != ScopeRegistrar {
+		return ErrRegistrarScopeRequired
+	}
+	if clID == "" {
+		return ErrNeedRegistrar
+	}
+	s.resetMu.Lock()
+	defer s.resetMu.Unlock()
+	s.cmdMu.Lock() // waits for in-flight commands; blocks new ones
+	defer s.cmdMu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closeConnsForLocked(clID)
+	s.regMu.Lock()
+	delete(s.byClID, clID)
+	s.regMu.Unlock()
+	s.fxCounts.ResetKey(clID)
+	s.auth.resetOne(clID)
+	return nil
+}
+
+// SetPassword adds or changes the strict-auth password for clID at runtime (D-16). It applies at the next
+// login; open sessions stay. A full Reset or ResetRegistrar restores the configured value (an added login disappears).
+func (s *Server) SetPassword(clID, pw string) error {
+	if s.stateless() || !s.auth.isStrict() {
+		return ErrStrictAuthOff
+	}
+	if clID == "" {
+		return ErrEmptyLoginID
+	}
+	if pw == "" {
+		return ErrEmptyPassword
+	}
+	s.auth.set(clID, pw)
+	return nil
 }
 
 // ResetWithSeed validates sd against the clock start (all errors, *SeedError) and only then makes it the new
@@ -89,9 +137,9 @@ func (s *Server) resetLocked() error {
 	return s.global.Reset(s.registryOptions("global"), snap) //nolint:wrapcheck // typed store error passed through
 }
 
-// settleAll applies due lifecycle events on the global and every per-registrar registry after a clock move.
-// Registry.Settle is a no-op unless a Phase 21 lifecycle option is active, so default behaviour is unchanged.
-// ScopeConnection registries are not enumerable and settle on their next command.
+// settleAll applies due lifecycle events on the global, every per-registrar and every live per-connection
+// registry after a clock move. Registry.Settle is a no-op unless a lifecycle option is active, so default
+// behaviour is unchanged.
 func (s *Server) settleAll() {
 	s.global.Settle()
 	s.regMu.Lock()
@@ -100,9 +148,30 @@ func (s *Server) settleAll() {
 		regs = append(regs, r)
 	}
 	s.regMu.Unlock()
+	if s.cfg.StateScope == ScopeConnection {
+		// In other scopes rec.reg aliases a shared registry that is settled above.
+		s.mu.Lock()
+		for _, rec := range s.conns {
+			if rec.reg != nil && !rec.ended {
+				regs = append(regs, rec.reg)
+			}
+		}
+		s.mu.Unlock()
+	}
 	for _, r := range regs {
 		r.Settle()
 	}
+}
+
+// Settle applies every due clock event on every registry now. It is a no-op when nothing is due.
+// It returns ErrStateless in stateless mode. It is needed with the running clock, where nothing moves the
+// clock eagerly.
+func (s *Server) Settle() error {
+	if s.stateless() {
+		return ErrStateless
+	}
+	s.settleAll()
+	return nil
 }
 
 // Now returns the current virtual time.
@@ -193,6 +262,34 @@ func (s *Server) Enqueue(clID, text, resData string) (EnqueuedMessage, error) {
 	return EnqueuedMessage{Registrar: clID, ID: m.MsgID(), QDate: m.QDate, Text: m.Text}, nil
 }
 
+// EnqueueMessage validates and enqueues a poll message described by spec (payload, extension, panData, transfer,
+// qDate). Malformed XML or unbound prefixes return a store KindSyntax error and nothing is queued. Enqueue is
+// unchanged and remains the text-only form.
+func (s *Server) EnqueueMessage(spec MessageSpec) (EnqueuedMessage, error) {
+	r, err := s.targetRegistry(spec.Registrar)
+	if err != nil {
+		return EnqueuedMessage{}, err
+	}
+	if spec.Registrar == "" {
+		return EnqueuedMessage{}, ErrNeedRegistrar
+	}
+	m, err := seed.MessageToStore(seed.Message{
+		ClID: spec.Registrar, Msg: spec.Msg, ResData: spec.ResData, Ext: spec.Ext,
+		Transfer: spec.Transfer, Pan: spec.PanData, QDate: seed.DateSpec(spec.QDate),
+	}, s.clock.Now())
+	if err != nil {
+		return EnqueuedMessage{}, &store.Error{Kind: store.KindSyntax, Value: "qDate", Reason: err.Error()}
+	}
+	if err := validateMessage(m); err != nil {
+		return EnqueuedMessage{}, err
+	}
+	m, err = r.EnqueueDated(spec.Registrar, m)
+	if err != nil {
+		return EnqueuedMessage{}, err //nolint:wrapcheck // typed *store.Error is inspected by callers
+	}
+	return EnqueuedMessage{Registrar: spec.Registrar, ID: m.MsgID(), QDate: m.QDate, Text: m.Text}, nil
+}
+
 // SetServerStatus adds a server* status to a domain.
 func (s *Server) SetServerStatus(registrar, domain, status string) error {
 	r, err := s.targetRegistry(registrar)
@@ -202,6 +299,29 @@ func (s *Server) SetServerStatus(registrar, domain, status string) error {
 	return r.SetServerStatus(domain, status) //nolint:wrapcheck // typed *store.Error
 }
 
+// ApprovePending approves the pending action of a domain and queues domain:panData (result 1, with the stored
+// clTRID/svTRID) to the requester. registrar names the registry holding the pending action: the requester's own.
+// That is also true for a transfer: the request ran in the requester's registry, so the pending record, the domain
+// copy and both parties' queues live there and no cross-registry delivery is needed. Passing the sponsor under
+// registrar scope addresses a registry where nothing is pending (KindNotFound).
+func (s *Server) ApprovePending(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.ApprovePending(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// DenyPending drops the pending action of a domain and queues domain:panData (result 0) to the requester.
+// registrar is resolved as for ApprovePending.
+func (s *Server) DenyPending(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.DenyPending(domain) //nolint:wrapcheck // typed *store.Error
+}
+
 // ClearServerStatus removes a server* status from a domain.
 func (s *Server) ClearServerStatus(registrar, domain, status string) error {
 	r, err := s.targetRegistry(registrar)
@@ -209,6 +329,100 @@ func (s *Server) ClearServerStatus(registrar, domain, status string) error {
 		return err
 	}
 	return r.ClearServerStatus(domain, status) //nolint:wrapcheck // typed *store.Error
+}
+
+// LockDomain applies the registry operation to a domain; the sponsoring registrar is notified when the class is enabled.
+func (s *Server) LockDomain(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.LockDomain(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// UnlockDomain applies the registry operation to a domain; the sponsoring registrar is notified when the class is enabled.
+func (s *Server) UnlockDomain(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.UnlockDomain(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// SuspendDomain applies the registry operation to a domain; the sponsoring registrar is notified when the class is enabled.
+func (s *Server) SuspendDomain(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.SuspendDomain(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// OpenVerificationCase opens a verification case on a domain of registrar's registry; see store.Registry.OpenCase.
+func (s *Server) OpenVerificationCase(registrar, domain string, deactivation, deletion store.CaseDeadline) (store.VerificationCase, error) {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return store.VerificationCase{}, err
+	}
+	return r.OpenCase(domain, deactivation, deletion) //nolint:wrapcheck // typed *store.Error
+}
+
+// ReportVerificationCase closes the open verification case of a domain as a success report.
+func (s *Server) ReportVerificationCase(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.ReportCase(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// ReinstateDomain applies the registry operation to a domain; the sponsoring registrar is notified when the class is enabled.
+func (s *Server) ReinstateDomain(registrar, domain string) error {
+	r, err := s.targetRegistry(registrar)
+	if err != nil {
+		return err
+	}
+	return r.ReinstateDomain(domain) //nolint:wrapcheck // typed *store.Error
+}
+
+// CleanupContacts deletes every contact no domain references and notifies the sponsors (class contact_cleanup).
+// Under registrar scope a non-empty registrar cleans only that registry and an empty one cleans every registry;
+// under global scope a non-empty registrar limits the pass to that sponsor's contacts. It returns the deleted ids
+// per sponsor. Stateless and connection scope return ErrStateless and ErrConnectionScope.
+func (s *Server) CleanupContacts(registrar string) (map[string][]string, error) {
+	if s.stateless() {
+		return nil, ErrStateless
+	}
+	switch s.cfg.StateScope {
+	case ScopeConnection:
+		return nil, ErrConnectionScope
+	case ScopeRegistrar:
+		if registrar != "" {
+			return s.registryFor(registrar).CleanupContacts("") //nolint:wrapcheck // typed *store.Error
+		}
+		s.regMu.Lock()
+		regs := make([]*store.Registry, 0, len(s.byClID))
+		for _, r := range s.byClID {
+			regs = append(regs, r)
+		}
+		s.regMu.Unlock()
+		out := map[string][]string{}
+		for _, r := range regs {
+			got, err := r.CleanupContacts("")
+			if err != nil {
+				return nil, err //nolint:wrapcheck // typed *store.Error
+			}
+			for k, v := range got {
+				out[k] = append(out[k], v...)
+			}
+		}
+		for _, v := range out {
+			slices.Sort(v)
+		}
+		return out, nil
+	default:
+		return s.global.CleanupContacts(registrar) //nolint:wrapcheck // typed *store.Error
+	}
 }
 
 // State returns the read-only dump: Clock{Start, Now, Mode} plus the registry in the seed schema with authInfo
@@ -244,8 +458,19 @@ func (s *Server) ProfileNotes() []string { return slices.Clone(s.profileNotes) }
 // settle, no cmdMu) so a scrape never changes state. Connection scope has no shared registry, so state gauges
 // are omitted there, as in stateless mode.
 func (s *Server) Metrics() []byte {
+	return s.metrics.Render(s.gauges())
+}
+
+// Snapshot returns the typed metrics snapshot (read-only, same source as Metrics). It feeds the binary-only
+// Prometheus collector and SimServer.Latency.
+func (s *Server) Snapshot() metrics.Snapshot {
+	return s.metrics.Snapshot(s.gauges())
+}
+
+// gauges gathers the read-only gauge values.
+func (s *Server) gauges() metrics.Gauges {
 	s.mu.Lock()
-	g := metrics.Gauges{Sessions: len(s.conns)}
+	g := metrics.Gauges{Sessions: s.liveConnsLocked()}
 	s.mu.Unlock()
 	if !s.stateless() {
 		var regs []*store.Registry
@@ -273,5 +498,5 @@ func (s *Server) Metrics() []byte {
 			g.State.ClockUnix = s.clock.Now().Unix()
 		}
 	}
-	return s.metrics.Render(g)
+	return g
 }

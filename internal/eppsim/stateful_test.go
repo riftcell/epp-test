@@ -41,7 +41,7 @@ func expectClosed(t *testing.T, c net.Conn) {
 func TestStatefulIsDefault(t *testing.T) {
 	c := dialServer(t, statefulAddr(t, Config{}))
 	got := roundTrip(t, c, domainInfo("S-1"))
-	assert.Equal(t, `<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="2002"><msg>Command use error</msg><extValue><value>domain:info</value><reason>login required</reason></extValue></result><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`, got)
+	assert.Equal(t, `<?xml version="1.0" encoding="UTF-8" standalone="no"?><epp xmlns="urn:ietf:params:xml:ns:epp-1.0"><response><result code="2002"><msg>Command use error</msg><extValue><value xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:undef>domain:info</epp:undef></value><reason>login required</reason></extValue></result><trID><clTRID>S-1</clTRID><svTRID>mock-1</svTRID></trID></response></epp>`, got)
 }
 
 func TestPreLoginRejected(t *testing.T) {
@@ -126,7 +126,7 @@ func TestUnknownCommandStateful(t *testing.T) {
 	got := roundTrip(t, c, eppCmd(`<foo/>`, "U-1"))
 	assert.Contains(t, got, `code="2000"`)
 	assert.Contains(t, got, `<clTRID>U-1</clTRID>`)
-	assert.Contains(t, got, `<value>foo</value>`)
+	assert.Contains(t, got, `<epp:undef>foo</epp:undef>`)
 	require.Contains(t, roundTrip(t, c, loginFrame("L-1")), `code="1000"`)
 	assert.Contains(t, roundTrip(t, c, eppCmd(`<foo/>`, "U-1")), `code="2000"`)
 	assert.Contains(t, roundTrip(t, c, eppCmd(`<check/>`, "U-2")), `code="2001"`)
@@ -136,7 +136,7 @@ func TestUnknownObjectNamespaceStateful(t *testing.T) {
 	c := loggedInConn(t, statefulAddr(t, Config{}))
 	got := roundTrip(t, c, `<epp><command><info><domain:info><domain:name>a.example</domain:name></domain:info></info><clTRID>U-1</clTRID></command></epp>`)
 	assert.Contains(t, got, `code="2307"`)
-	assert.Contains(t, got, `<value>domain</value>`)
+	assert.Contains(t, got, `<epp:undef>domain</epp:undef>`)
 	assert.Contains(t, got, `<clTRID>U-1</clTRID>`)
 }
 
@@ -147,7 +147,7 @@ func TestPollStateful(t *testing.T) {
 	assert.Contains(t, got, "Command completed successfully; no messages")
 	got = roundTrip(t, c, eppCmd(`<poll op="ack" msgID="7"/>`, "Q-2"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>7</value>`)
+	assert.Contains(t, got, `<epp:undef>7</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, eppCmd(`<poll op="ack"/>`, "Q-3")), `code="2003"`)
 	assert.Contains(t, roundTrip(t, c, eppCmd(`<poll op="bogus"/>`, "Q-4")), `code="2001"`)
 }
@@ -166,7 +166,7 @@ func TestLoginValidationStateful(t *testing.T) {
 	c = dialServer(t, addr)
 	got := roundTrip(t, c, eppCmd(`<login><pw>p</pw></login>`, "V-4"))
 	assert.Contains(t, got, `code="2003"`)
-	assert.Contains(t, got, `<value>clID</value>`)
+	assert.Contains(t, got, `<epp:undef>clID</epp:undef>`)
 
 	c = dialServer(t, addr)
 	noOpts := eppCmd(`<login><clID>u</clID><pw>p</pw><svcs><objURI>`+domNS+`</objURI></svcs></login>`, "V-5")
@@ -197,7 +197,7 @@ func TestStatefulGuard(t *testing.T) {
 	got := roundTrip(t, c, guardFrames()["doctype"])
 	assert.Contains(t, got, `code="2001"`)
 	assert.Contains(t, got, `<extValue>`)
-	assert.Contains(t, got, `<value>doctype</value>`)
+	assert.Contains(t, got, `<epp:undef>doctype</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, helloFrame()), "<greeting>")
 }
 
@@ -206,6 +206,6 @@ func TestMaxCheckNamesStateful(t *testing.T) {
 	three := objCmd("domain", "check", `<domain:name>a.example</domain:name><domain:name>b.example</domain:name><domain:name>c.example</domain:name>`, "N-1")
 	got := roundTrip(t, c, three)
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>3</value>`)
+	assert.Contains(t, got, `<epp:undef>3</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, objCmd("domain", "check", ``, "N-2")), `code="2003"`)
 }

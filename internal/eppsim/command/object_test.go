@@ -120,7 +120,14 @@ func TestDecodeDomainCreateNSRegistrantContacts(t *testing.T) {
 	b = `<domain:name>x.example</domain:name><domain:ns><domain:hostAttr><domain:hostName>ns1.x.net</domain:hostName></domain:hostAttr></domain:ns>`
 	require.NoError(t, DecodeObject(frameFor("create", NSDomain, "domain", b), "create", NSDomain, &h))
 	assert.Len(t, h.NS.HostAttr, 1)
+	b = `<domain:name>x.example</domain:name><domain:ns><domain:hostAttr><domain:hostName>ns1.example.at</domain:hostName><domain:hostAddr ip="v6"> 2001:db8::1 </domain:hostAddr></domain:hostAttr></domain:ns>`
 	assert.Nil(t, h.Registrant)
+	var g DomainCreate
+	require.NoError(t, DecodeObject(frameFor("create", NSDomain, "domain", b), "create", NSDomain, &g))
+	require.Len(t, g.NS.HostAttr, 1)
+	require.Len(t, g.NS.HostAttr[0].HostAddr, 1)
+	assert.Equal(t, "v6", g.NS.HostAttr[0].HostAddr[0].IP)
+	assert.Equal(t, "2001:db8::1", g.NS.HostAttr[0].HostAddr[0].Value)
 }
 
 func TestDecodeDomainInfo(t *testing.T) {

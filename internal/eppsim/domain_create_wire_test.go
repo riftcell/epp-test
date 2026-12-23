@@ -18,20 +18,20 @@ func TestDomainCreateRules(t *testing.T) {
 
 	got := roundTrip(t, c, objCmd("domain", "create", "<domain:name>a.example</domain:name>", "R-1"))
 	assert.Contains(t, got, `code="2003"`)
-	assert.Contains(t, got, `<value>domain:registrant</value>`)
+	assert.Contains(t, got, `<epp:undef>domain:registrant</epp:undef>`)
 
 	got = roundTrip(t, c, objCmd("domain", "create", "<domain:name>a.example</domain:name><domain:registrant>ghost</domain:registrant>", "R-2"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>ghost</value>`)
+	assert.Contains(t, got, `<epp:undef>ghost</epp:undef>`)
 
 	got = roundTrip(t, c, objCmd("domain", "create", `<domain:name>a.example</domain:name><domain:registrant>regc1</domain:registrant><domain:contact type="admin">ghost2</domain:contact>`, "R-3"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>ghost2</value>`)
+	assert.Contains(t, got, `<epp:undef>ghost2</epp:undef>`)
 
 	assert.Contains(t, roundTrip(t, c, domCreateNS("b.example", "R-4", "ns1.ext.net")), `code="2306"`)
 	got = roundTrip(t, c, domCreateNS("b.example", "R-5", "ns1.ext.net", "nsx.ext.net"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>nsx.ext.net</value>`)
+	assert.Contains(t, got, `<epp:undef>nsx.ext.net</epp:undef>`)
 
 	got = roundTrip(t, c, objCmd("domain", "create", `<domain:name>h.example</domain:name><domain:ns><domain:hostAttr><domain:hostName>ns9.ext.net</domain:hostName></domain:hostAttr></domain:ns><domain:registrant>regc1</domain:registrant>`, "R-6"))
 	assert.Contains(t, got, `code="2102"`)
@@ -42,7 +42,7 @@ func TestDomainCreateRules(t *testing.T) {
 
 	got = roundTrip(t, c, objCmd("domain", "create", `<domain:name>p1.example</domain:name><domain:period unit="m">11</domain:period><domain:registrant>regc1</domain:registrant>`, "R-8"))
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>domain:period</value>`)
+	assert.Contains(t, got, `<epp:undef>domain:period</epp:undef>`)
 
 	got = roundTrip(t, c, objCmd("domain", "create", `<domain:name>p2.example</domain:name><domain:period unit="y">10</domain:period><domain:registrant>regc1</domain:registrant>`, "R-9"))
 	assert.Contains(t, got, `code="1000"`)

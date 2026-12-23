@@ -1,0 +1,8 @@
+>> "version: 5.0\naction: CHECK\ndomain: before-login.de\n"
+<< "RESULT: failed\nSTID: mock-1\nERROR: 83000000010 Please login first\n"
+>> "version: 5.0\naction: LOGIN\nuser: DENIC-Test\npassword: a4d80eac9ab26a4a2da04125bc2c096a\n"
+<< "RESULT: success\nSTID: mock-2\n"
+>> "version: 5.0\naction: CHECK\nobject: domain\ndomain: example.de\n"
+<< "RESULT: success\nSTID: scripted-1\nDOMAIN: example.de\n"
+>> "version: 5.0\naction: LOGOUT\n"
+<< "RESULT: success\nSTID: scripted-2\n"

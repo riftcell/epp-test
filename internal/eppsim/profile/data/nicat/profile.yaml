@@ -3,7 +3,41 @@ name: nicat
 ext_uris:
   - uri: http://www.nic.at/xsd/at-ext-verification-1.0
     rules: [nicat.greeting.exturi]
+ext_aliases:
+  # Identity aliases: accepted at login and in commands, never advertised (greeting bytes unchanged).
+  - {alias: "http://www.nic.at/xsd/at-ext-domain-1.0", canonical: "http://www.nic.at/xsd/at-ext-domain-1.0", rules: [nicat.delete.scheduled]}
+  - {alias: "http://www.nic.at/xsd/at-ext-epp-1.0", canonical: "http://www.nic.at/xsd/at-ext-epp-1.0", rules: [nicat.withdraw.command]}
+verification:
+  deactivate: 504h
+  delete_after_hold: 720h
+  rules: [nicat.verification.case.defaults, nicat.verification.case.info, nicat.verification.case.poll]
+scheduled_delete: true
+scheduled_delete_locks: {value: true, rules: [nicat.delete.scheduled]}
+withdraw: {registrar: "nic.at", rules: [nicat.withdraw.command, nicat.withdraw.zd]}
 defaults:
   transfer_immediate:
     value: true
     rules: [nicat.transfer.immediate]
+lifecycle_defaults:
+  poll_format:   {value: profile, rules: [nicat.pollformat.default]}
+  exdate_mode:   {value: autorenew, rules: [nicat.lifecycle.exdate-mode]}
+  transfer_lock: {value: none,      rules: [nicat.lifecycle.transfer-lock]}
+  auth_info_ttl: {value: 504h,      rules: [nicat.authinfo.ttl]}
+  host_attr:     {value: true,      rules: [nicat.hostattr.default]}
+  rules: [nicat.lifecycle.grace, nicat.lifecycle.redemption, nicat.restore.mode]
+contact:
+  auto_handle:
+    length: 6
+    suffix: "-NICAT"
+    alphabet: "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    rules: [nicat.contact.auto-handle]
+  allow_empty_authinfo:
+    value: true
+    rules: [nicat.contact.authinfo.empty]
+poll_format:
+  mapped: [verification_open, verification_delete]
+  unmapped: [purge, expiry, autorenew, restore, status, domain_transfer, contact_transfer, registry_lock, registry_unlock, suspend, reinstate, contact_cleanup, quarantine_purge, pending_action, verification_hold, verification_close]
+  classes:
+    verification_open: {type: domain-verification-required}
+    verification_delete: {type: domain-deleted}
+  rules: [nicat.pollformat.message]

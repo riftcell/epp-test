@@ -81,18 +81,22 @@ type client struct {
 	t     *testing.T
 	base  string
 	token string
+	hc    *http.Client
 }
 
 func startAdmin(t *testing.T, srv *eppsim.Server, token string) *client {
 	t.Helper()
 	a, err := admin.Start("127.0.0.1:0", srv, admin.Options{Token: token})
 	require.NoError(t, err)
+	tr := &http.Transport{}
+	hc := &http.Client{Transport: tr}
 	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		tr.CloseIdleConnections()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		assert.NoError(t, a.Shutdown(ctx))
 	})
-	return &client{t: t, base: "http://" + a.Addr(), token: token}
+	return &client{t: t, base: "http://" + a.Addr(), token: token, hc: hc}
 }
 
 func (c *client) do(method, path, body string) (int, string) {
@@ -102,7 +106,7 @@ func (c *client) do(method, path, body string) (int, string) {
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := c.hc.Do(req)
 	require.NoError(c.t, err)
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
@@ -115,13 +119,13 @@ func TestLiveResetAdvanceState(t *testing.T) {
 	c := startAdmin(t, newSim(t, eppsim.Config{}), tok)
 
 	// healthz needs no header
-	resp, err := http.Get(c.base + "/healthz") //nolint:noctx // test
+	resp, err := c.hc.Get(c.base + "/healthz") //nolint:noctx // test
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
 	// no header on a protected route
-	resp, err = http.Post(c.base+"/reset", "application/json", nil) //nolint:noctx // test
+	resp, err = c.hc.Post(c.base+"/reset", "application/json", nil) //nolint:noctx // test
 	require.NoError(t, err)
 	resp.Body.Close()
 	assert.Equal(t, http.StatusUnauthorized, resp.StatusCode)
@@ -236,6 +240,21 @@ func TestLiveEnqueueAndStatus(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, code)
 }
 
+func TestLiveEnqueuePayload(t *testing.T) {
+	c := startAdmin(t, newSim(t, eppsim.Config{}), randToken(t))
+
+	code, body := c.do("POST", "/poll/enqueue",
+		`{"registrar":"reg-a","msg":"hi","ext":"<x:n xmlns:x=\"urn:e\">v</x:n>","qDate":"-1h"}`)
+	require.Equal(t, http.StatusOK, code, body)
+	var m map[string]string
+	require.NoError(t, json.Unmarshal([]byte(body), &m))
+	assert.Equal(t, "hi", m["msg"])
+
+	code, body = c.do("POST", "/poll/enqueue", `{"registrar":"reg-a","msg":"hi","ext":"<a:b/>"}`)
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Contains(t, body, "invalid message XML")
+}
+
 func TestLiveStatelessAnd409(t *testing.T) {
 	c := startAdmin(t, newSim(t, eppsim.Config{Mode: eppsim.ModeStateless}), "")
 	code, _ := c.do("GET", "/healthz", "")
@@ -279,8 +298,12 @@ func TestListenBindsAndServeAnswers(t *testing.T) {
 	srv, err := eppsim.NewServer(eppsim.Config{})
 	require.NoError(t, err)
 	s := admin.Serve(ln, srv, admin.Options{})
-	t.Cleanup(func() { _ = s.Shutdown(context.Background()) })
-	resp, err := http.Get("http://" + s.Addr() + "/healthz") //nolint:noctx // test against local listener
+	tr := &http.Transport{}
+	t.Cleanup(func() {
+		tr.CloseIdleConnections()
+		_ = s.Shutdown(context.Background())
+	})
+	resp, err := (&http.Client{Transport: tr}).Get("http://" + s.Addr() + "/healthz") //nolint:noctx // test against local listener
 	require.NoError(t, err)
 	require.NoError(t, resp.Body.Close())
 	assert.Equal(t, http.StatusOK, resp.StatusCode)

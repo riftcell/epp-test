@@ -42,7 +42,7 @@ func TestDefaultMaxFrame(t *testing.T) {
 func TestHandleConnOversize(t *testing.T) {
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
-	go func() { handleConn(srv, fault.FaultProfile{}, 16); close(done) }()
+	go func() { handleConn(srv, fault.FaultProfile{}, 16, 1); close(done) }()
 
 	hdr := make([]byte, 4)
 	binary.BigEndian.PutUint32(hdr, 17)
@@ -62,7 +62,7 @@ func TestHandleConnOversize(t *testing.T) {
 func TestHandleConnInLimit(t *testing.T) {
 	srv, cli := net.Pipe()
 	done := make(chan struct{})
-	go func() { handleConn(srv, fault.FaultProfile{}, 16); close(done) }()
+	go func() { handleConn(srv, fault.FaultProfile{}, 16, 1); close(done) }()
 	t.Cleanup(func() { _ = cli.Close(); <-done }) //nolint:errcheck // test teardown
 
 	payload := []byte("ACTION: LOGOUT\n\n")

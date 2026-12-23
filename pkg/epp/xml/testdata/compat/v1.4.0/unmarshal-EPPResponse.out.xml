@@ -1,0 +1,1 @@
+<EPPResponse><epp:result code="2302"><epp:msg>Object exists</epp:msg><extValue><epp:reason>already registered</epp:reason></extValue></epp:result></EPPResponse>

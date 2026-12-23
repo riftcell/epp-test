@@ -42,8 +42,12 @@ func (s *Server) newRegistry(key string) *store.Registry {
 }
 
 func (s *Server) registryOptions(key string) store.Options {
-	pe, _ := store.ParsePollEvents(s.cfg.PollEvents) //nolint:errcheck // validated by NewServer
+	pe, _ := store.ParsePollEvents(s.cfg.PollEvents)         //nolint:errcheck // validated by NewServer
+	rm, _ := store.ParseRestoreMode(s.cfg.RestoreMode)       //nolint:errcheck // validated by NewServer
+	pf, _ := store.ParsePollFormat(s.cfg.PollFormat)         //nolint:errcheck // validated by NewServer
+	pa, _ := store.ParsePendingActions(s.cfg.PendingActions) //nolint:errcheck // validated by NewServer
 	return store.Options{
+		Logf:  s.logf,
 		Grace: s.cfg.Grace, AddGrace: s.cfg.AddGrace, RenewGrace: s.cfg.RenewGrace, AutoRenewGrace: s.cfg.AutoRenewGrace,
 		TransferGrace: s.cfg.TransferGrace, ExDateMode: store.ExDateMode(s.cfg.ExDateMode), TransferLock: s.cfg.TransferLock,
 		ContactTransfer: s.cfg.ContactTransfer, PollEvents: pe,
@@ -57,8 +61,16 @@ func (s *Server) registryOptions(key string) store.Options {
 		MaxQueue:          s.cfg.Limits.MaxQueue,
 		TransferWindow:    s.cfg.TransferWindow,
 		TransferImmediate: s.transferImmediate, AuthInfoTTL: s.authInfoTTL, AuthInfoTTLReason: s.authInfoTTLReason,
-		MaxDSRecords:  s.cfg.Limits.MaxDSRecords,
-		PollTemplates: s.prof.PollTemplates(),
+		MaxDSRecords: s.cfg.Limits.MaxDSRecords,
+		HostAttr:     s.cfg.HostAttr, RestoreMode: rm, PollFormat: pf,
+		PollTemplates:    s.prof.PollTemplates(),
+		PollEventPanData: s.cfg.PollEventPanData,
+		PendingActions:   pa,
+		Quarantine:       s.cfg.Quarantine, ScheduledDelete: s.prof.SupportsScheduledDelete(),
+		ScheduledDeleteLocks: s.prof.ScheduledDeleteLocks(), WithdrawRegistrar: s.prof.WithdrawRegistrar(),
+		AllowEmptyContactAuthInfo: s.prof.AllowEmptyContactAuthInfo(),
+		ContactCleanupInterval:    s.cfg.ContactCleanupInterval, CleanupAnchor: s.clockStart,
+		CaseDefaults: s.prof.CaseDefaults(), CasePayload: s.prof.CasePayload, PollFormatter: s.prof.PollFormatter(),
 	}
 }
 

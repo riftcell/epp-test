@@ -51,6 +51,10 @@ type RegistrarConfig struct {
 	CAFile string `mapstructure:"ca_file"`
 	// Extensions is the list of EPP service extension URIs to request on login.
 	Extensions []string `mapstructure:"extensions"`
+	// AdminURL is the optional base URL of the mock admin API (RRI AuthInfo2 readback).
+	AdminURL string `mapstructure:"admin_url"`
+	// AdminToken is the optional admin API bearer token. In CI, supply via EPP_REGISTRARS_<NAME>_ADMIN_TOKEN.
+	AdminToken string `mapstructure:"admin_token"`
 }
 
 // Load reads the epp-test.yaml config file and environment variable overrides,

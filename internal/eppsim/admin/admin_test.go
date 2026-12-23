@@ -5,6 +5,7 @@ package admin
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,16 +16,27 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/riftcell/epp-test/internal/eppsim"
+	"github.com/riftcell/epp-test/internal/eppsim/metrics"
 	"github.com/riftcell/epp-test/internal/eppsim/profile"
 	"github.com/riftcell/epp-test/internal/eppsim/seed"
 	"github.com/riftcell/epp-test/internal/eppsim/store"
+	"github.com/riftcell/epp-test/pkg/fault"
 )
 
 type fakeController struct {
-	calls []string
-	err   error
-	seed  *seed.Seed
+	calls   []string
+	err     error
+	seed    *seed.Seed
+	prof    fault.FaultProfile
+	cleanup map[string][]string
 }
+
+func (f *fakeController) FaultProfile() fault.FaultProfile { return f.prof }
+func (f *fakeController) SetFaultProfile(p fault.FaultProfile) error {
+	f.prof = p
+	return f.rec("SetFaultProfile")
+}
+func (f *fakeController) ClearFaultProfile() { f.prof = fault.FaultProfile{} }
 
 var fakeNow = time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
 
@@ -51,11 +63,53 @@ func (f *fakeController) State(r string) (*seed.Seed, error) {
 func (f *fakeController) Enqueue(c, t, d string) (eppsim.EnqueuedMessage, error) {
 	return eppsim.EnqueuedMessage{Registrar: c, ID: "7", QDate: fakeNow, Text: t}, f.rec("Enqueue:" + c + ":" + t + ":" + d)
 }
+func (f *fakeController) EnqueueMessage(sp eppsim.MessageSpec) (eppsim.EnqueuedMessage, error) {
+	return eppsim.EnqueuedMessage{Registrar: sp.Registrar, ID: "7", QDate: fakeNow, Text: sp.Msg},
+		f.rec("EnqueueMessage:" + sp.Registrar + ":" + sp.Msg + ":" + sp.ResData + ":" + sp.Ext)
+}
 func (f *fakeController) SetServerStatus(r, d, s string) error {
 	return f.rec("SetServerStatus:" + r + ":" + d + ":" + s)
 }
 func (f *fakeController) ClearServerStatus(r, d, s string) error {
 	return f.rec("ClearServerStatus:" + r + ":" + d + ":" + s)
+}
+
+func (f *fakeController) LockDomain(r, d string) error   { return f.rec("LockDomain:" + r + ":" + d) }
+func (f *fakeController) UnlockDomain(r, d string) error { return f.rec("UnlockDomain:" + r + ":" + d) }
+func (f *fakeController) SuspendDomain(r, d string) error {
+	return f.rec("SuspendDomain:" + r + ":" + d)
+}
+func (f *fakeController) ReinstateDomain(r, d string) error {
+	return f.rec("ReinstateDomain:" + r + ":" + d)
+}
+
+func (f *fakeController) OpenVerificationCase(r, d string, da, de store.CaseDeadline) (store.VerificationCase, error) {
+	err := f.rec(fmt.Sprintf("OpenVerificationCase:%s:%s:%v/%v:%v/%v", r, d, da.After, da.At.UTC().Format(time.RFC3339), de.After, de.At.UTC().Format(time.RFC3339)))
+	return store.VerificationCase{Opened: fakeNow, Deactivate: fakeNow.Add(24 * time.Hour), Delete: fakeNow.Add(48 * time.Hour)}, err
+}
+func (f *fakeController) ReportVerificationCase(r, d string) error {
+	return f.rec("ReportVerificationCase:" + r + ":" + d)
+}
+
+func (f *fakeController) ApprovePending(r, d string) error {
+	return f.rec("ApprovePending:" + r + ":" + d)
+}
+func (f *fakeController) DenyPending(r, d string) error { return f.rec("DenyPending:" + r + ":" + d) }
+
+func (f *fakeController) CleanupContacts(r string) (map[string][]string, error) {
+	err := f.rec("CleanupContacts:" + r)
+	if f.cleanup != nil {
+		return f.cleanup, err
+	}
+	return nil, err
+}
+
+func (f *fakeController) ResetRegistrar(c string) error { return f.rec("ResetRegistrar:" + c) }
+func (f *fakeController) Settle() error                 { return f.rec("Settle") }
+func (f *fakeController) Sessions() eppsim.SessionInfo  { return eppsim.SessionInfo{} }
+func (f *fakeController) SetPassword(c, pw string) error {
+	f.calls = append(f.calls, "SetPassword:"+c+":"+pw)
+	return f.err
 }
 
 func do(t *testing.T, h http.Handler, method, path, body string, hdr ...string) *httptest.ResponseRecorder {
@@ -170,9 +224,20 @@ func TestEnqueue(t *testing.T) {
 	rec := do(t, h, "POST", "/poll/enqueue", `{"registrar":"reg-a","msg":"hello"}`)
 	assert.Equal(t, http.StatusOK, rec.Code)
 	assert.JSONEq(t, `{"registrar":"reg-a","id":"7","qDate":"2027-01-01T00:00:00Z","msg":"hello"}`, rec.Body.String())
-	assert.Equal(t, []string{"Enqueue:reg-a:hello:"}, f.calls)
+	assert.Equal(t, []string{"EnqueueMessage:reg-a:hello::"}, f.calls)
 	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/poll/enqueue", `{"msg":"hello"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/poll/enqueue", `{"registrar":"reg-a"}`).Code)
+}
+
+func TestEnqueuePayload(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	rec := do(t, h, "POST", "/poll/enqueue",
+		`{"registrar":"reg-a","msg":"m","resData":"<r/>","ext":"<e/>","qDate":"-1h","transfer":{"name":"a.example"},"panData":{"name":"a.example","result":true}}`)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"registrar":"reg-a","id":"7","qDate":"2027-01-01T00:00:00Z","msg":"m"}`, rec.Body.String())
+	assert.Equal(t, []string{"EnqueueMessage:reg-a:m:<r/>:<e/>"}, f.calls)
+	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/poll/enqueue", `{"registrar":"reg-a","msg":"m","bogus":1}`).Code)
 }
 
 func TestStatus(t *testing.T) {
@@ -182,6 +247,61 @@ func TestStatus(t *testing.T) {
 	assert.Equal(t, http.StatusOK, do(t, h, "POST", "/status", `{"domain":"a.example","status":"serverHold","op":"clear"}`).Code)
 	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/status", `{"domain":"a.example","status":"serverHold","op":"toggle"}`).Code)
 	assert.Equal(t, []string{"SetServerStatus::a.example:serverHold", "ClearServerStatus::a.example:serverHold"}, f.calls)
+}
+
+func TestDomainActions(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	for _, a := range []string{"lock", "unlock", "suspend", "reinstate"} {
+		rec := do(t, h, "POST", "/domain/"+a, `{"registrar":"reg-a","domain":"a.example"}`)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"registrar":"reg-a","domain":"a.example","action":"`+a+`"}`, rec.Body.String())
+	}
+	assert.Equal(t, []string{"LockDomain:reg-a:a.example", "UnlockDomain:reg-a:a.example", "SuspendDomain:reg-a:a.example", "ReinstateDomain:reg-a:a.example"}, f.calls)
+	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/domain/lock", `{"registrar":"reg-a"}`).Code)
+	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/domain/lock", `{"domain":"a.example","bogus":1}`).Code)
+}
+
+func TestPendingRoutes(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	for _, a := range []string{"approve", "deny"} {
+		rec := do(t, h, "POST", "/pending/"+a, `{"registrar":"reg-a","domain":"a.example"}`)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.JSONEq(t, `{"registrar":"reg-a","domain":"a.example","action":"`+a+`"}`, rec.Body.String())
+		assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/pending/"+a, `{"registrar":"reg-a"}`).Code)
+	}
+	assert.Equal(t, []string{"ApprovePending:reg-a:a.example", "DenyPending:reg-a:a.example"}, f.calls)
+}
+
+func TestCleanupContactsRoute(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	rec := do(t, h, "POST", "/contacts/cleanup", "")
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"deleted":{}}`, rec.Body.String())
+	assert.Equal(t, http.StatusOK, do(t, h, "POST", "/contacts/cleanup", "{}").Code)
+	f.cleanup = map[string][]string{"reg-a": {"C1", "C2"}}
+	rec = do(t, h, "POST", "/contacts/cleanup", `{"registrar":"reg-a"}`)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"deleted":{"reg-a":["C1","C2"]}}`, rec.Body.String())
+	assert.Equal(t, []string{"CleanupContacts:", "CleanupContacts:", "CleanupContacts:reg-a"}, f.calls)
+	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/contacts/cleanup", `{"bogus":1}`).Code)
+	assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/contacts/cleanup", `{`).Code)
+}
+
+func TestDomainActionErrors(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want int
+	}{
+		{&store.Error{Kind: store.KindPolicy, Value: "a.example", Reason: "already locked"}, http.StatusConflict},
+		{eppsim.ErrNeedRegistrar, http.StatusBadRequest},
+		{&store.Error{Kind: store.KindNotFound, Value: "a.example", Reason: "no such domain"}, http.StatusNotFound},
+	} {
+		rec := do(t, New(&fakeController{err: c.err}, Options{}), "POST", "/domain/lock", `{"domain":"a.example"}`)
+		assert.Equal(t, c.want, rec.Code)
+	}
 }
 
 func TestErrorMapping(t *testing.T) {
@@ -251,4 +371,125 @@ func TestMetricsRoute(t *testing.T) {
 	assert.Equal(t, 401, do(t, h, "GET", "/metrics", "").Code)
 	assert.Equal(t, 200, do(t, h, "GET", "/healthz", "").Code)
 	assert.Equal(t, 405, do(t, h, "POST", "/metrics", "", "Authorization", "Bearer tok").Code)
+}
+
+func TestResetRegistrar(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	rec := do(t, h, "POST", "/reset?registrar=reg-a", "")
+	assert.Equal(t, 204, rec.Code)
+	assert.Empty(t, rec.Body.String())
+	assert.Equal(t, []string{"ResetRegistrar:reg-a"}, f.calls)
+
+	f.calls = nil
+	rec = do(t, h, "POST", "/reset?registrar=reg-a", `{"domains":[]}`)
+	assert.Equal(t, 400, rec.Code)
+	assert.Contains(t, rec.Body.String(), "a seed body cannot be combined with registrar: there is one shared baseline")
+	assert.Empty(t, f.calls)
+
+	for err, code := range map[error]int{
+		eppsim.ErrRegistrarScopeRequired: 409, eppsim.ErrStateless: 409, eppsim.ErrNeedRegistrar: 400,
+	} {
+		f.err = err
+		rec = do(t, h, "POST", "/reset?registrar=reg-a", "")
+		assert.Equal(t, code, rec.Code, err.Error())
+	}
+	f.err = eppsim.ErrRegistrarScopeRequired
+	rec = do(t, h, "POST", "/reset?registrar=reg-a", "")
+	assert.Contains(t, rec.Body.String(), "per-registrar reset needs --state-scope registrar")
+
+	f.err, f.calls = nil, nil
+	rec = do(t, h, "POST", "/reset", "")
+	assert.Equal(t, 200, rec.Code)
+	assert.Equal(t, []string{"Reset"}, f.calls)
+}
+
+func TestSettleSessions(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{Token: "t"})
+	assert.Equal(t, 401, do(t, h, "POST", "/settle", "").Code)
+	assert.Equal(t, 401, do(t, h, "GET", "/sessions", "").Code)
+	rec := do(t, h, "POST", "/settle", `{"ignored":1}`, "Authorization", "Bearer t")
+	assert.Equal(t, 200, rec.Code)
+	assert.JSONEq(t, `{"now":"2027-01-01T00:00:00Z"}`, rec.Body.String())
+	f.err = eppsim.ErrStateless
+	assert.Equal(t, 409, do(t, h, "POST", "/settle", "", "Authorization", "Bearer t").Code)
+	f.err = nil
+	rec = do(t, h, "GET", "/sessions", "", "Authorization", "Bearer t")
+	assert.Equal(t, 200, rec.Code)
+	var si eppsim.SessionInfo
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &si))
+}
+
+func TestSetPassword(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{Token: "t"})
+	a := []string{"Authorization", "Bearer t"}
+	assert.Equal(t, 401, do(t, h, "PUT", "/auth/reg-a", `{"password":"p1"}`).Code)
+	rec := do(t, h, "PUT", "/auth/reg-a", `{"password":"p1"}`, a...)
+	assert.Equal(t, 204, rec.Code)
+	assert.Equal(t, []string{"SetPassword:reg-a:p1"}, f.calls)
+	assert.Equal(t, 400, do(t, h, "PUT", "/auth/reg-a", `{"password":""}`, a...).Code)
+	assert.Equal(t, 400, do(t, h, "PUT", "/auth/reg-a", `{"password":"x","extra":1}`, a...).Code)
+	f.err = eppsim.ErrStrictAuthOff
+	rec = do(t, h, "PUT", "/auth/reg-a", `{"password":"p1"}`, a...)
+	assert.Equal(t, 409, rec.Code)
+	assert.JSONEq(t, `{"error":"strict auth is off"}`, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "p1")
+}
+
+func TestMetricsInjectedHandler(t *testing.T) {
+	called := 0
+	inj := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		called++
+		w.Header().Set("X-Injected", "1")
+		_, _ = w.Write([]byte("injected 1\n"))
+	})
+	h := New(&fakeController{}, Options{Token: "t", MetricsHandler: inj})
+
+	req := httptest.NewRequest("GET", "/metrics", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Equal(t, 0, called)
+
+	req = httptest.NewRequest("GET", "/metrics", nil)
+	req.Header.Set("Authorization", "Bearer t")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "injected 1\n", rec.Body.String())
+	assert.Equal(t, "1", rec.Header().Get("X-Injected"))
+	assert.Equal(t, 1, called)
+}
+
+func TestMetricsFallbackWithoutHandler(t *testing.T) {
+	h := New(&fakeController{}, Options{})
+	rec := do(t, h, "GET", "/metrics", "")
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "epp_mock_up 1\n", rec.Body.String())
+	assert.Equal(t, metrics.ContentType, rec.Header().Get("Content-Type"))
+}
+
+func TestVerificationOpenReport(t *testing.T) {
+	f := &fakeController{}
+	h := New(f, Options{})
+	rec := do(t, h, "POST", "/domain/verification/open", `{"registrar":"r","domain":"a.example","deactivation":"10d","deletion":"2026-03-01T00:00:00Z"}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), `"deactivation"`)
+	assert.Contains(t, rec.Body.String(), `"domain": "a.example"`)
+	require.Len(t, f.calls, 1)
+	assert.Contains(t, f.calls[0], "240h0m0s/0001-01-01T00:00:00Z:0s/2026-03-01T00:00:00Z")
+
+	for _, body := range []string{
+		`{"registrar":"r","domain":"a.example","deactivation":"garbage","deletion":"2d"}`,
+		`{"registrar":"r","domain":"a.example","deactivation":"1y","deletion":"2y"}`,
+		`{"registrar":"r","domain":"a.example","deactivation":"-1d","deletion":"2d"}`,
+		`{"registrar":"r","deactivation":"1d","deletion":"2d"}`,
+	} {
+		assert.Equal(t, http.StatusBadRequest, do(t, h, "POST", "/domain/verification/open", body).Code, body)
+	}
+
+	assert.Equal(t, http.StatusOK, do(t, h, "POST", "/domain/verification/report", `{"registrar":"r","domain":"a.example"}`).Code)
+	assert.Equal(t, "ReportVerificationCase:r:a.example", f.calls[len(f.calls)-1])
 }

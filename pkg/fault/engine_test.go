@@ -389,3 +389,130 @@ func TestOnCommandBehaviours(t *testing.T) {
 		assert.Equal(t, 500*time.Millisecond, d)
 	})
 }
+
+func rangeProfile(t *testing.T, p fault.FaultProfile) fault.FaultProfile {
+	t.Helper()
+	require.NoError(t, p.ParseDurations())
+	return p
+}
+
+func drawSeq(e *fault.FaultEngine, n int) []time.Duration {
+	out := make([]time.Duration, 0, n)
+	for i := 0; i < n; i++ {
+		_, d := e.OnCommand("domain:check", "")
+		out = append(out, d)
+	}
+	return out
+}
+
+func TestEngineSeededDelays(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{ResponseDelay: "50ms-500ms"})
+	a := drawSeq(fault.NewFaultEngine(p, fault.WithSeed(7, 3)), 8)
+	b := drawSeq(fault.NewFaultEngine(p, fault.WithSeed(7, 3)), 8)
+	c := drawSeq(fault.NewFaultEngine(p, fault.WithSeed(7, 4)), 8)
+	assert.Equal(t, a, b)
+	assert.NotEqual(t, a, c)
+	for _, d := range a {
+		assert.GreaterOrEqual(t, d, 50*time.Millisecond)
+		assert.LessOrEqual(t, d, 500*time.Millisecond)
+	}
+}
+
+func TestEngineFixedDelayDrawsNothing(t *testing.T) {
+	base := fault.FaultProfile{ResponseDelay: "50ms-500ms"}
+	with := base
+	with.PerOp = []fault.PerOpRule{{Match: "host:create", Delay: "1s"}}
+	pa, pb := rangeProfile(t, base), rangeProfile(t, with)
+	ea := fault.NewFaultEngine(pa, fault.WithSeed(1, 1))
+	eb := fault.NewFaultEngine(pb, fault.WithSeed(1, 1))
+	_, da1 := ea.OnCommand("host:create", "")
+	_, db1 := eb.OnCommand("host:create", "")
+	assert.Equal(t, da1+time.Second, db1)
+	_, da2 := ea.OnCommand("domain:check", "")
+	_, db2 := eb.OnCommand("domain:check", "")
+	assert.Equal(t, da2, db2)
+}
+
+func TestEngineLoginScopedDelay(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{Logins: []string{"a"}, ResponseDelay: "1s"})
+	e := fault.NewFaultEngine(p)
+	_, d := e.OnCommand("domain:check", "")
+	assert.Zero(t, d)
+	e.SetLogin("b")
+	_, d = e.OnCommand("domain:check", "")
+	assert.Zero(t, d)
+	e.SetLogin("a")
+	_, d = e.OnCommand("domain:check", "")
+	assert.Equal(t, time.Second, d)
+}
+
+func TestEnginePerOpLoginFallthrough(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{PerOp: []fault.PerOpRule{
+		{Match: "domain:create", Logins: []string{"alice"}, Delay: "2s"},
+		{Match: "domain:create", Delay: "1s"},
+	}})
+	e := fault.NewFaultEngine(p)
+	e.SetLogin("alice")
+	_, d := e.OnCommand("domain:create", "")
+	assert.Equal(t, 2*time.Second, d)
+	e = fault.NewFaultEngine(p)
+	e.SetLogin("bob")
+	_, d = e.OnCommand("domain:create", "")
+	assert.Equal(t, time.Second, d)
+}
+
+func TestEngineScopedDisconnectAfter(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{Logins: []string{"x"}, DisconnectAfter: 1})
+	e := fault.NewFaultEngine(p)
+	e.SetLogin("y")
+	for i := 0; i < 3; i++ {
+		act, _ := e.OnCommand("poll", "")
+		assert.Equal(t, fault.ActionAllow, act)
+	}
+	e = fault.NewFaultEngine(p)
+	e.SetLogin("x")
+	act, _ := e.OnCommand("poll", "")
+	assert.Equal(t, fault.ActionAllow, act)
+	act, _ = e.OnCommand("poll", "")
+	assert.Equal(t, fault.ActionDisconnect, act)
+}
+
+func TestEngineScopedLoginMode(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{Logins: []string{"x"}, LoginMode: "hang"})
+	e := fault.NewFaultEngine(p)
+	e.SetLogin("x")
+	act, _ := e.OnLoginAttempt(nil)
+	assert.Equal(t, fault.ActionHang, act)
+	e = fault.NewFaultEngine(p)
+	e.SetLogin("y")
+	act, _ = e.OnLoginAttempt(nil)
+	assert.Equal(t, fault.ActionAllow, act)
+}
+
+func TestEngineLoginDelay(t *testing.T) {
+	p := rangeProfile(t, fault.FaultProfile{Logins: []string{"x"}, LoginDelay: "50ms-500ms"})
+	a := fault.NewFaultEngine(p, fault.WithSeed(2, 2))
+	b := fault.NewFaultEngine(p, fault.WithSeed(2, 2))
+	a.SetLogin("x")
+	b.SetLogin("x")
+	da := a.LoginDelay()
+	assert.Equal(t, da, b.LoginDelay())
+	assert.GreaterOrEqual(t, da, 50*time.Millisecond)
+	c := fault.NewFaultEngine(p)
+	c.SetLogin("other")
+	assert.Zero(t, c.LoginDelay())
+}
+
+func TestReseedMatchesWithSeed(t *testing.T) {
+	p := fault.FaultProfile{ResponseDelay: "50ms-500ms"}
+	require.NoError(t, p.ParseDurations())
+
+	a := fault.NewFaultEngine(p, fault.WithSeed(7, 3))
+	b := fault.NewFaultEngine(p)
+	b.Reseed(7, 3)
+	for range 5 {
+		_, da := a.OnOperation("x")
+		_, db := b.OnOperation("x")
+		require.Equal(t, da, db)
+	}
+}

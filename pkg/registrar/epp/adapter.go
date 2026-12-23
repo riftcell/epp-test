@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/pkg/config"
 	eppframe "github.com/riftcell/epp-test/pkg/epp/frame"
@@ -80,6 +80,11 @@ type GenericEPPAdapter struct {
 	wire *record.Writer
 	// optErr carries an option validation failure out of NewGenericEPPAdapter.
 	optErr error
+
+	// validation is the opt-in XSD validation state (nil = off, v1.4 behaviour).
+	valMu        sync.RWMutex
+	validation   *validationState
+	onSchemaWarn func(*registrar.SchemaError)
 }
 
 // Option is a functional option for NewGenericEPPAdapter.
@@ -236,6 +241,10 @@ func (a *GenericEPPAdapter) sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope
 		return nil, fmt.Errorf("marshal: %w", err)
 	}
 
+	if se := a.validateOutgoing(payload); se != nil {
+		return nil, se
+	}
+
 	if err := eppframe.WriteFrame(conn, payload); err != nil {
 		return nil, fmt.Errorf("write frame: %w", err)
 	}
@@ -246,6 +255,10 @@ func (a *GenericEPPAdapter) sendAndReceive(conn net.Conn, env eppxml.EPPEnvelope
 	}
 
 	a.tapWire(payload, resp)
+
+	if se := a.validateIncoming(resp); se != nil {
+		return nil, se
+	}
 
 	var envResp eppxml.EPPEnvelope
 	if err := nbioxml.Unmarshal(resp, &envResp); err != nil {

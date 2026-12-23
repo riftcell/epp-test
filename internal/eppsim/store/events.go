@@ -17,6 +17,10 @@ const (
 	evExDate             evKind = 3
 	evRGP                evKind = 4
 	evNonRGPPurge        evKind = 5
+	evScheduledDelete    evKind = 6
+	evQuarantineEnd      evKind = 7
+	evCaseHold           evKind = 8
+	evCaseDelete         evKind = 9
 )
 
 // event is one scheduled lifecycle transition.
@@ -63,6 +67,23 @@ func (r *Registry) collectDueLocked(now time.Time) *eventHeap {
 		if r.exDateActive() && !d.ExDate.IsZero() && !now.Before(d.ExDate) && d.RGP == nil && d.DeleteAt.IsZero() {
 			heap.Push(h, event{d.ExDate, evExDate, name})
 		}
+		if !d.DelDate.IsZero() && !now.Before(d.DelDate) {
+			heap.Push(h, event{d.DelDate, evScheduledDelete, name})
+		}
+		if c := d.Case; c != nil && d.DeleteAt.IsZero() && d.RGP == nil && d.Quarantine == nil {
+			if !c.Held && !now.Before(c.Deactivate) {
+				heap.Push(h, event{c.Deactivate, evCaseHold, name})
+			}
+			if !now.Before(c.Delete) {
+				heap.Push(h, event{c.Delete, evCaseDelete, name})
+			}
+		}
+		if d.Quarantine != nil {
+			if !now.Before(d.Quarantine.End) {
+				heap.Push(h, event{d.Quarantine.End, evQuarantineEnd, name})
+			}
+			continue
+		}
 		if at := r.domainDeadline(d); !at.IsZero() && !now.Before(at) {
 			if d.RGP != nil {
 				heap.Push(h, event{at, evRGP, name})
@@ -83,6 +104,9 @@ func (r *Registry) collectDueLocked(now time.Time) *eventHeap {
 	}
 	return h
 }
+
+// pushEvent adds ev to h.
+func pushEvent(h *eventHeap, ev event) { heap.Push(h, ev) }
 
 // exDateActive reports whether expiry dates drive events (autorenew or expire mode).
 func (r *Registry) exDateActive() bool {

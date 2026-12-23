@@ -12,11 +12,11 @@
 //
 // Extension hook design: Each hookable operation has a corresponding function field on
 // GenericEPPAdapter that is nil by default. Build hooks receive the typed request and a
-// positioned *nbio/xml.Encoder and write extension elements into <epp:extension>. Parse
+// positioned *xmlns.Encoder and write extension elements into <epp:extension>. Parse
 // hooks receive the raw resData bytes and may populate result.Extensions. All hook call
 // sites nil-check before calling — nil hooks are no-ops that never panic (REG-01).
 //
-// The adapter marshals all commands using github.com/nbio/xml (not encoding/xml) so that
+// The adapter marshals all commands using internal/xmlns (not encoding/xml) so that
 // EPP namespace prefixes (domain:create, contact:info, etc.) are preserved on the wire.
 // Go's stdlib encoding/xml drops these prefixes (see github.com/golang/go/issues/48821),
 // causing real EPP servers to reject the frames.

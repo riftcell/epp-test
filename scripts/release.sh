@@ -93,6 +93,15 @@ fi
 APP_TAG="v$V"
 HEAD_SHA=$(git rev-parse HEAD)
 
+# Module tag guard state (soft: a root tag not on origin yet only warns). Exit 10 means
+# testcontainers/eppmock/go.mod still has a replace, so the root tag run skips the module tag.
+GUARD_RC=0
+scripts/eppmock-tag-guard.sh --soft >/dev/null 2>&1 || GUARD_RC=$?
+if [ "$GUARD_RC" -ne 0 ] && [ "$GUARD_RC" -ne 10 ]; then
+  scripts/eppmock-tag-guard.sh --soft || true
+  die "eppmock tag guard failed (exit $GUARD_RC)"
+fi
+
 # tag_state TAG: sets LOCAL_EXISTS and REMOTE_AT_HEAD, dies if the tag is elsewhere.
 tag_state() {
   local t="$1" sha="" remote_out="" peeled="" plain=""
@@ -142,7 +151,11 @@ echo "Preflight OK"
 echo "  version:     $V"
 echo "  app tag:     $APP_TAG$([ "$APP_DONE" -eq 1 ] && echo ' (already on origin at HEAD: tag step skipped)')"
 if [ "$LOCAL" -eq 1 ]; then
-  echo "  module tag:  $MOD_TAG$([ "$MOD_DONE" -eq 1 ] && echo ' (already on origin at HEAD: step e skipped)')"
+  if [ "$GUARD_RC" -eq 10 ]; then
+    echo "  module tag:  $MOD_TAG (skipped on the root tag: replace present; tagged by the eppmock-tag workflow after the follow-up PR)"
+  else
+    echo "  module tag:  $MOD_TAG$([ "$MOD_DONE" -eq 1 ] && echo ' (already on origin at HEAD: step e skipped)')"
+  fi
   echo "  mode:        local publish"
 else
   echo "  mode:        workflow (tag push + watch)"
@@ -297,9 +310,14 @@ run docker rmi "$IMAGE:v$V"
 run env -u EPPMOCK_IMAGE make test-testcontainers
 
 step "e. Module tag $MOD_TAG"
-if [ "$MOD_DONE" -eq 1 ]; then
+if [ "$GUARD_RC" -eq 10 ]; then
+  echo "SKIPPING module tag $MOD_TAG (replace present): tag it with the eppmock-tag workflow after the follow-up PR (see RELEASING.md)"
+elif [ "$MOD_DONE" -eq 1 ]; then
   echo "skipped: $MOD_TAG already on origin at HEAD"
 else
+  if [ "$DRY_RUN" -eq 0 ]; then
+    scripts/eppmock-tag-guard.sh || die "eppmock tag guard failed"
+  fi
   confirm "Create and push tag $MOD_TAG?"
   tag_and_push "$MOD_TAG" "testcontainers/eppmock v$MODULE" "$MOD_LOCAL"
 fi

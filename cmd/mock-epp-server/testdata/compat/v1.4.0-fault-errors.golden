@@ -1,0 +1,21 @@
+== bad-connect-delay
+ERROR: connect_delay: time: invalid duration "soon"
+== bad-response-delay
+ERROR: response_delay: time: unknown unit "x" in duration "5x"
+== bad-per-op-delay
+ERROR: per_op[0].delay: time: invalid duration "later"
+== bad-yaml
+ERROR: load fault faultProf: fault: parse "<dir>/d.yaml": yaml: line 1: did not find expected ',' or ']'
+== wrong-type
+ERROR: load fault faultProf: fault: parse "<dir>/e.yaml": yaml: unmarshal errors:
+  line 1: cannot unmarshal !!str `many` into int
+== unknown-key
+connect_delay="" response_delay="" login_mode="always" login_fail_count=0 disconnect_at="" disconnect_after=0 malformed_frame="" fault_mismatch=""
+== missing-file
+ERROR: load fault faultProf: fault: read "<dir>/missing.yaml": open <dir>/missing.yaml: no such file or directory
+== args ["-response-delay" "bogus"]
+ERROR: response_delay: time: invalid duration "bogus"
+== args ["-disconnect-after" "x"]
+ERROR: parse: invalid value "x" for flag -disconnect-after: parse error
+== args ["-no-such-flag"]
+ERROR: parse: flag provided but not defined: -no-such-flag

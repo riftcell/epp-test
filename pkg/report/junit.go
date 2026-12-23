@@ -42,6 +42,7 @@ type xmlTestCase struct {
 	Classname string      `xml:"classname,attr"` // scenario name with dots
 	Time      string      `xml:"time,attr"`      // seconds, e.g. "0.123"
 	Failure   *xmlFailure `xml:"failure,omitempty"`
+	SystemOut string      `xml:"system-out,omitempty"` // schema warnings, one per line
 }
 
 // xmlFailure represents a step assertion failure.
@@ -72,6 +73,9 @@ func writeJUnit(w io.Writer, results []runner.ScenarioResult) error {
 				Name:      step.Name,
 				Classname: "conformance." + sanitizeClassname(r.Name),
 				Time:      fmt.Sprintf("%.3f", step.Elapsed.Seconds()),
+			}
+			if len(step.Warnings) > 0 {
+				tc.SystemOut = strings.Join(step.Warnings, "\n")
 			}
 			if !step.Passed {
 				tc.Failure = &xmlFailure{

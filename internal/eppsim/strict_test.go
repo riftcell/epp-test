@@ -77,7 +77,7 @@ func TestStrictServicesLoginUnknownObjURI(t *testing.T) {
 	c := dialServer(t, statefulAddr(t, Config{StrictServices: true}))
 	got := roundTrip(t, c, loginFull("u", "p", "", []string{unknown1}, nil, "S-1"))
 	assert.Contains(t, got, `code="2307"`)
-	assert.Contains(t, got, `<value>`+unknown1+`</value>`)
+	assert.Contains(t, got, `<epp:undef>`+unknown1+`</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, domainInfo("S-2")), `code="2002"`)
 }
 
@@ -85,7 +85,7 @@ func TestStrictServicesLoginExtURI(t *testing.T) {
 	c := dialServer(t, statefulAddr(t, Config{StrictServices: true}))
 	got := roundTrip(t, c, loginFull("u", "p", "", []string{domNS}, []string{"urn:example:ext-1.0"}, "S-3"))
 	assert.Contains(t, got, `code="2307"`)
-	assert.Contains(t, got, `<value>urn:example:ext-1.0</value>`)
+	assert.Contains(t, got, `<epp:undef>urn:example:ext-1.0</epp:undef>`)
 }
 
 func TestStrictServicesLoginOfferedExtURI(t *testing.T) {
@@ -99,7 +99,7 @@ func TestStrictServicesUndeclaredObjectNamespace(t *testing.T) {
 	assert.Contains(t, roundTrip(t, c, domLogin("u", "p", "", "S-4")), `code="1000"`)
 	got := roundTrip(t, c, objCmd("contact", "info", objBody("contact", "info"), "S-5"))
 	assert.Contains(t, got, `code="2307"`)
-	assert.Contains(t, got, `<value>`+conNS+`</value>`)
+	assert.Contains(t, got, `<epp:undef>`+conNS+`</epp:undef>`)
 	assert.Contains(t, got, `<reason>object namespace not declared at login</reason>`)
 	assert.Contains(t, roundTrip(t, c, domCheck("a.example", "S-6")), `code="1000"`)
 }
@@ -114,7 +114,7 @@ func TestStrictServicesUndeclaredExtension(t *testing.T) {
 	assert.Contains(t, roundTrip(t, c, domLogin("u", "p", "", "S-7")), `code="1000"`)
 	got := roundTrip(t, c, extFrame())
 	assert.Contains(t, got, `code="2103"`)
-	assert.Contains(t, got, `<value>urn:example:ext-1.0</value>`)
+	assert.Contains(t, got, `<epp:undef>urn:example:ext-1.0</epp:undef>`)
 }
 
 func TestStrictServicesPollNotChecked(t *testing.T) {

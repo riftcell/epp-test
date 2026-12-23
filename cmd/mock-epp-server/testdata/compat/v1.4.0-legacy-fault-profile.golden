@@ -1,0 +1,5 @@
+connect_delay="150ms" response_delay="20ms" login_mode="flap" login_fail_count=2 disconnect_at="post-greeting" disconnect_after=7 malformed_frame="invalid_xml" fault_mismatch="domain:create"
+  per_op[0] match="domain:check" delay="300ms" result_code=0 mismatch=false disconnect=false
+  per_op[1] match="host:create" delay="" result_code=0 mismatch=true disconnect=false
+  per_op[2] match="poll" delay="" result_code=0 mismatch=false disconnect=true
+  per_op[3] match="<domain:name>fail.example" delay="1s" result_code=2400 mismatch=false disconnect=false

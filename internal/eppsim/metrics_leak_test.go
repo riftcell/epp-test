@@ -5,6 +5,7 @@ package eppsim
 import (
 	"bufio"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -22,9 +23,12 @@ var leakDenylist = []string{
 }
 
 var (
-	leakLineRe    = regexp.MustCompile(`^epp_mock_[a-z_]+(\{[a-z_]+="[A-Za-z0-9_:.\-]*"(,[a-z_]+="[A-Za-z0-9_:.\-]*")*\})? [0-9]+(\.[0-9]+)?$`)
+	leakLineRe    = regexp.MustCompile(`^epp_mock_[a-z_]+(\{[a-z_]+="[A-Za-z0-9_:.+\-]*"(,[a-z_]+="[A-Za-z0-9_:.+\-]*")*\})? [0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 	leakCodeRe    = regexp.MustCompile(`^([12][0-9]{3}|unparsed)$`)
 	leakLabelRe   = regexp.MustCompile(`command="([^"]*)"`)
+	leakClassRe   = regexp.MustCompile(`result_class="([^"]*)"`)
+	leakClassOKRe = regexp.MustCompile(`^(ok|client_error|server_error)$`)
+	leakLeRe      = regexp.MustCompile(`le="([^"]*)"`)
 	leakCodeLblRe = regexp.MustCompile(`code="([^"]*)"`)
 )
 
@@ -46,6 +50,13 @@ func assertNoLeak(t *testing.T, body string) {
 		require.Regexp(t, leakLineRe, line, "bad metrics line: %s", line)
 		if m := leakLabelRe.FindStringSubmatch(line); m != nil {
 			assert.True(t, allowed[m[1]], "command label %q not in allowlist: %s", m[1], line)
+		}
+		if m := leakClassRe.FindStringSubmatch(line); m != nil {
+			assert.Regexp(t, leakClassOKRe, m[1], "bad result_class label: %s", line)
+		}
+		if m := leakLeRe.FindStringSubmatch(line); m != nil && m[1] != "+Inf" {
+			_, err := strconv.ParseFloat(m[1], 64)
+			assert.NoError(t, err, "bad le label: %s", line)
 		}
 		if m := leakCodeLblRe.FindStringSubmatch(line); m != nil {
 			assert.Regexp(t, leakCodeRe, m[1], "bad code label: %s", line)
@@ -78,6 +89,7 @@ func TestMetricsLeakStateful(t *testing.T) {
 	driveLeakTraffic(t, addr, true)
 	body := string(s.Metrics())
 	require.Contains(t, body, "epp_mock_commands_total")
+	require.Contains(t, body, "epp_mock_command_duration_seconds_count")
 	assertNoLeak(t, body)
 }
 
@@ -86,5 +98,6 @@ func TestMetricsLeakStateless(t *testing.T) {
 	driveLeakTraffic(t, addr, false)
 	body := string(s.Metrics())
 	require.Contains(t, body, "epp_mock_commands_total")
+	require.Contains(t, body, "epp_mock_command_duration_seconds_count")
 	assertNoLeak(t, body)
 }

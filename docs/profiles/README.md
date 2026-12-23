@@ -27,12 +27,34 @@ Named profiles need `--mode=stateful`. With `--mode=stateless` the server exits 
 
 ## Defaults and overrides
 
-Precedence, lowest to highest: built-in default, profile, environment variable, explicit flag.
+Precedence, lowest to highest: built-in default, profile, environment variable, explicit flag; with `--lifecycle-defaults` the built-in set sits between the default and the profile file, and an explicit value, including `0` and `none`, always wins.
 
 - `nicat` sets immediate transfer. An explicit `--transfer-window`, `EPP_MOCK_TRANSFER_WINDOW` or `WithTransferWindow` turns that off.
 - `eurid` sets a 40-day authInfo validity. There is no flag for it.
 
+`--lifecycle-defaults` (`EPP_MOCK_LIFECYCLE_DEFAULTS`) applies a per-profile set of grace, lock and RGP values; see [lifecycle defaults and none](../how-to-dnssec-and-rgp.md#lifecycle-defaults-and-none).
+
 At startup the server logs each value the profile set and each profile default you overrode.
+
+## Fixes by profile
+
+`always` means the fix is on whenever the profile is selected; `lifecycle-defaults` means it needs `--lifecycle-defaults` or the explicit option. Details per profile: [eurid](eurid.md#fixes-in-v15), [nicat](nicat.md#fixes-in-v15), [internetx](internetx.md#fixes-in-v15).
+
+| Fix | eurid | nicat | internetx |
+|---|---|---|---|
+| PROF-17 | always | - | - |
+| PROF-18 | lifecycle-defaults | - | - |
+| PROF-19 | - | always | - |
+| PROF-20 | - | always | - |
+| PROF-21 | - | always | - |
+| PROF-22 | - | always | - |
+| PROF-23 | - | - | always |
+| PROF-25 | always | - | - |
+| PROF-26 | lifecycle-defaults | - | - |
+| PROF-27 | lifecycle-defaults | - | - |
+| PROF-28 | lifecycle-defaults | - | - |
+| OBJ-09 | - | lifecycle-defaults | lifecycle-defaults |
+| EVT-10 | lifecycle-defaults | lifecycle-defaults | lifecycle-defaults |
 
 ## How you see a profile at runtime
 

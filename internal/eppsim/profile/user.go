@@ -78,8 +78,12 @@ type userDefaults struct {
 	ExDateMode        *scalarOrMap[string] `yaml:"exdate_mode"`
 	TransferLock      *scalarOrMap[string] `yaml:"transfer_lock"`
 	ContactTransfer   *scalarOrMap[bool]   `yaml:"contact_transfer"`
+	HostAttr          *scalarOrMap[bool]   `yaml:"host_attr"`
+	RestoreMode       *scalarOrMap[string] `yaml:"restore_mode"`
+	PollFormat        *scalarOrMap[string] `yaml:"poll_format"`
 	RGP               *scalarOrMap[bool]   `yaml:"rgp"`
 	DeleteGrace       *scalarOrMap[string] `yaml:"delete_grace"`
+	Quarantine        *scalarOrMap[string] `yaml:"quarantine"`
 }
 
 type userFees struct {
@@ -210,14 +214,35 @@ func ParseUser(src string, b []byte) (*Profile, error) {
 	if v := uf.Defaults.RGP; v != nil {
 		lc.RGP = &v.Value
 	}
+	if v := uf.Defaults.HostAttr; v != nil {
+		lc.HostAttr = &v.Value
+	}
+	if v := uf.Defaults.RestoreMode; v != nil {
+		if _, err := store.ParseRestoreMode(v.Value); err != nil {
+			bad("defaults.restore_mode: %v", err)
+		} else {
+			s := v.Value
+			lc.RestoreMode = &s
+		}
+	}
+	if v := uf.Defaults.PollFormat; v != nil {
+		if _, err := store.ParsePollFormat(v.Value); err != nil {
+			bad("defaults.poll_format: %v", err)
+		} else {
+			s := v.Value
+			lc.PollFormat = &s
+		}
+	}
 	dur := func(name string, v *scalarOrMap[string], minDur time.Duration, dst **time.Duration) {
 		if v == nil {
 			return
 		}
-		x, err := time.ParseDuration(v.Value)
+		x, err := store.ParseDurationNone(v.Value)
 		switch {
 		case err != nil:
 			bad("defaults.%s %q is not a duration", name, v.Value)
+		case x == store.DurationNone:
+			*dst = &x // none: valid for every lifecycle duration
 		case x < minDur || (minDur > 0 && x == 0):
 			bad("defaults.%s %q is out of range", name, v.Value)
 		default:
@@ -230,6 +255,7 @@ func ParseUser(src string, b []byte) (*Profile, error) {
 	dur("transfer_grace", uf.Defaults.TransferGrace, 1, &lc.TransferGrace)
 	dur("transfer_lock", uf.Defaults.TransferLock, 0, &lc.TransferLock)
 	dur("delete_grace", uf.Defaults.DeleteGrace, 0, &lc.DeleteGrace)
+	dur("quarantine", uf.Defaults.Quarantine, 0, &lc.Quarantine)
 	if v := uf.Defaults.ExDateMode; v != nil {
 		if _, err := store.ParseExDateMode(v.Value); err != nil {
 			bad("defaults.exdate_mode: %v", err)

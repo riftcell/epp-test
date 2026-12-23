@@ -1,6 +1,6 @@
 package xml
 
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 
 // HostCheckCommand is the EPP host:check wire frame for checking nameserver availability.
 type HostCheckCommand struct {

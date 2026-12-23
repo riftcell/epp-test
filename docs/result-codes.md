@@ -53,7 +53,7 @@ The secDNS-1.1 and rgp-1.0 commands use these codes. Details are in [how-to-dnss
 | 2201 | DS change or restore by a registrar that is not the sponsor |
 | 2302 | Adding a DS record the domain already has |
 | 2303 | Removing a DS record the domain does not have; restore of an unknown domain |
-| 2304 | DS change on a prohibited or pendingDelete domain; restore in the wrong RGP state |
+| 2304 | DS change on a prohibited or pendingDelete domain; restore in the wrong RGP state, including a report after a restore request under `--restore-mode=request` |
 | 2306 | More DS records than `--max-ds-records`; digest length wrong for the digest type; maxSigLife with no DS record; restore mixed with other changes |
 
 Restore in the wrong state answers 2304, not 2105. RFC 5730 defines 2105 as "object is not eligible for renewal", and RFC 3915 names no code for a restore that is not allowed.
@@ -70,7 +70,9 @@ Restore in the wrong state answers 2304, not 2105. RFC 5730 defines 2105 as "obj
 | Domain period outside 1-10 years / 12-120 months (create and renew), renew pushing exDate beyond 10 years from now (extValue domain:period), renew curExpDate not matching the current expiry date | 2306 |
 | Domain delete with a delete grace configured (domain enters pendingDelete) | 1001 |
 | domain:create without registrant; renew without curExpDate; empty registrant or authInfo in update chg | 2003 |
-| hostAttr nameservers (only hostObj is supported) | 2102 |
+| hostAttr nameservers while `--host-attr` is off | 2102 |
+| hostAttr (with `--host-attr`): mixed with hostObj on one domain, glue without an address, wrong count, duplicate name | 2306 |
+| hostAttr `rem` of a nameserver that is not set | 2303 |
 | Unknown registrant, contact or nameserver host in domain create/update (extValue names it) | 2303 |
 | Command blocked by a status: client*/server* Update/Delete/RenewProhibited on the matching command (an update that removes the client prohibition is allowed; serverUpdateProhibited blocks every update); any update/renew/delete of a pendingDelete domain; subordinate host under a pendingDelete domain. Applies to domains, and to contact/host update and delete | 2304 |
 | Deleting a contact or host referenced by a domain (extValue names the first domain), deleting a domain with subordinate hosts (extValue names the first host) | 2305 |
@@ -103,3 +105,18 @@ Restore in the wrong state answers 2304, not 2105. RFC 5730 defines 2105 as "obj
 Statuses `ok` and `inactive` are derived (inactive = no nameservers; ok = nothing else), and `linked` is derived on contacts and hosts and may appear together with `ok`. Server statuses (`serverUpdateProhibited` and friends) can only be set through the in-process API (`SetServerStatus`/`ClearServerStatus`) until Phase 12. Renew date arithmetic clamps to month end (Jan 31 + 1 month = Feb 28/29, Feb 29 + 1 year = Feb 28) and repeated monthly renewals drift (Jan 31 -> Feb 28 -> Mar 28). A successful renew sets upID and upDate.
 
 Served zones are the zones of registered domains (e.g. creating `example.com` makes `.com` served); a host under a served zone needs its parent domain, other hosts are external.
+
+## Profile extension rules
+
+| Situation | Code |
+|---|---|
+| nicat: renew or transfer of a domain with a scheduled delete, a second schedule, withdraw of a domain that is in a pending state | 2304 |
+| nicat: `scheduledate` that is not `now` or `expiration`, `domain:zd` value not `0` or `1` | 2005 |
+| nicat: `at-ext-domain:delete` without `scheduledate`, withdraw without `domain:name` or `domain:zd` | 2003 |
+| nicat: `expiration` when exDate is not in the future | 2004 |
+| nicat: withdraw by a registrar that is not the sponsor | 2201 |
+| nicat: contact transfer of a contact with no authInfo | 2202 |
+| internetx: `nackReason` outside 1 to 6, bad value in `domainrobot:domaintransfer` | 2005 |
+| internetx: unexpected element or a repeated element in `domainrobot:domaintransfer` | 2001 |
+
+See [how-to-nicat-deletion.md](how-to-nicat-deletion.md) and [how-to-transfers.md](how-to-transfers.md).

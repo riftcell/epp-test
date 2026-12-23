@@ -18,7 +18,7 @@ func TestPollTemplateValidate(t *testing.T) {
 	err := ValidatePollTemplates(map[string]string{"bogus": "x"})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), `unknown poll template class "bogus"`)
-	assert.Contains(t, err.Error(), "autorenew, contact_transfer, domain_transfer, expiry, purge, restore, status")
+	assert.Contains(t, err.Error(), "autorenew, contact_cleanup, contact_transfer, domain_transfer, expiry, pending_action, purge, quarantine_purge, registry_lock, registry_unlock, reinstate, restore, status, suspend")
 
 	err = ValidatePollTemplates(map[string]string{"purge": "{nope}"})
 	require.Error(t, err)

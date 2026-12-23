@@ -37,7 +37,7 @@ func TestSecDNS10Rejected(t *testing.T) {
 			`<extension><secDNS:create xmlns:secDNS="` + secDNS10NS + `"><secDNS:keyTag>1</secDNS:keyTag></secDNS:create></extension><clTRID>X-10</clTRID></command></epp>`
 		got := roundTrip(t, c, frm)
 		require.Contains(t, got, `code="2103"`, "strict=%v", strict)
-		assert.Contains(t, got, `<value>`+secDNS10NS+`</value>`)
+		assert.Contains(t, got, `<epp:undef>`+secDNS10NS+`</epp:undef>`)
 		assert.Contains(t, got, `secDNS-1.0 (RFC 4310) is not supported; use `+secDNSNS)
 	}
 }
@@ -91,10 +91,10 @@ func TestSecDNSCreateErrorsWire(t *testing.T) {
 	}
 	got := create(secDNSXML("create", "", `<secDNS:maxSigLife>100</secDNS:maxSigLife>`))
 	assert.Contains(t, got, `code="2003"`)
-	assert.Contains(t, got, `<value>secDNS:dsData</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:dsData</epp:undef>`)
 	got = create(secDNSXML("create", "", `<secDNS:dsData><secDNS:keyTag>1</secDNS:keyTag><secDNS:alg>3</secDNS:alg><secDNS:digestType>1</secDNS:digestType><secDNS:digest>`+sha1Hex+`</secDNS:digest><secDNS:keyData><secDNS:flags>257</secDNS:flags><secDNS:protocol>3</secDNS:protocol><secDNS:alg>3</secDNS:alg><secDNS:pubKey>AQ==</secDNS:pubKey></secDNS:keyData></secDNS:dsData>`))
 	assert.Contains(t, got, `code="2102"`)
-	assert.Contains(t, create(secDNSXML("create", "", dsXML("70000", "3", "1", sha1Hex))), `<value>secDNS:keyTag</value>`)
+	assert.Contains(t, create(secDNSXML("create", "", dsXML("70000", "3", "1", sha1Hex))), `<epp:undef>secDNS:keyTag</epp:undef>`)
 }
 
 func TestSecDNSUpdateWire(t *testing.T) {
@@ -109,7 +109,7 @@ func TestSecDNSUpdateWire(t *testing.T) {
 
 	got := roundTrip(t, c, add(ds4))
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>secDNS:dsData</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:dsData</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, add(ds1)), `code="2302"`)
 
 	got = roundTrip(t, c, secUpd(`<secDNS:rem>`+ds4+`</secDNS:rem>`, ""))
@@ -131,7 +131,7 @@ func TestSecDNSUpdateWire(t *testing.T) {
 	assert.Contains(t, roundTrip(t, c, secUpd(`<secDNS:rem><secDNS:all>maybe</secDNS:all></secDNS:rem>`, "")), `code="2005"`)
 	got = roundTrip(t, c, secUpd(`<secDNS:rem><secDNS:all>true</secDNS:all>`+ds4+`</secDNS:rem>`, ""))
 	assert.Contains(t, got, `code="2005"`)
-	assert.Contains(t, got, `<value>secDNS:rem</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:rem</epp:undef>`)
 
 	// urgent and keyData are unimplemented.
 	assert.Contains(t, roundTrip(t, c, secUpd(`<secDNS:add>`+ds1+`</secDNS:add>`, ` urgent="true"`)), `code="2102"`)
@@ -142,13 +142,13 @@ func TestSecDNSUpdateWire(t *testing.T) {
 	// value-level syntax errors.
 	got = roundTrip(t, c, add(dsXML("70000", "3", "1", sha1Hex)))
 	assert.Contains(t, got, `code="2005"`)
-	assert.Contains(t, got, `<value>secDNS:keyTag</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:keyTag</epp:undef>`)
 	got = roundTrip(t, c, add(dsXML("9", "3", "1", "ZZ")))
 	assert.Contains(t, got, `code="2005"`)
-	assert.Contains(t, got, `<value>secDNS:digest</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:digest</epp:undef>`)
 	got = roundTrip(t, c, add(dsXML("9", "8", "2", sha1Hex)))
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>secDNS:digest</value>`)
+	assert.Contains(t, got, `<epp:undef>secDNS:digest</epp:undef>`)
 
 	// non-sponsor.
 	b := connAs(t, addr, "reg-b")

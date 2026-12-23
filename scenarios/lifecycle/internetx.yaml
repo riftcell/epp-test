@@ -1,0 +1,205 @@
+# Lifecycle pack for the internetx profile under --lifecycle-defaults, run on the virtual clock.
+# The sim is seeded by lifecycle_test.go (lock-test.example sponsored by another registrar).
+
+name: lifecycle_internetx
+rfc: "RFC 3915, RFC 5731"
+matrix: [internetx]
+covers:
+  - internetx.lifecycle.add-grace
+  - internetx.lifecycle.renew-grace
+  - internetx.lifecycle.autorenew-grace
+  - internetx.lifecycle.transfer-grace
+  - internetx.lifecycle.exdate-mode
+  - internetx.lifecycle.transfer-lock
+  - internetx.lifecycle.transfer-window
+  - internetx.lifecycle.rgp
+
+steps:
+  # ---- transfer lock and window ----
+  - name: transfer_lock_request_refused
+    op: transfer_domain
+    params:
+      name: lock-test.example
+      op: request
+      auth_info: xferAuth1
+    expect:
+      code: 2304
+
+  - name: transfer_lock_advance_past_lock
+    op: advance_clock
+    params:
+      by: "+51d"
+
+  - name: transfer_lock_request_pending
+    op: transfer_domain
+    params:
+      name: lock-test.example
+      op: request
+      auth_info: xferAuth1
+    expect:
+      # The adapter reports a created pending transfer (EPP 1001) as success, so it surfaces as 1000.
+      code: 1000
+
+  - name: transfer_lock_advance_window
+    op: advance_clock
+    params:
+      by: "+5d"
+
+  - name: transfer_lock_query_auto_approved
+    op: transfer_domain
+    params:
+      name: lock-test.example
+      op: query
+    expect:
+      code: 1000
+
+  - name: transfer_lock_info_now_sponsored
+    op: info_domain
+    params:
+      name: lock-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: transferPeriod
+
+  # ---- add grace and renew grace ----
+  - name: add_grace_create
+    op: create_domain
+    params:
+      name: grace-test.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth99"
+    expect:
+      code: 1000
+
+  - name: add_grace_info
+    op: info_domain
+    params:
+      name: grace-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: addPeriod
+
+  - name: add_grace_advance
+    op: advance_clock
+    params:
+      by: "+5d"
+
+  - name: add_grace_renew
+    op: renew_domain
+    params:
+      name: grace-test.example
+      years: 1
+    expect:
+      code: 1000
+
+  - name: add_grace_info_renew_period
+    op: info_domain
+    params:
+      name: grace-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: renewPeriod
+
+  # ---- autorenew at exDate ----
+  - name: autorenew_advance
+    op: advance_clock
+    params:
+      by: "+2y"
+
+  - name: autorenew_info
+    op: info_domain
+    params:
+      name: grace-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: autoRenewPeriod
+
+  # ---- RGP delete and restore ----
+  - name: rgp_create
+    op: create_domain
+    params:
+      name: rgp-test.example
+      registrant: "conf-reg"
+      period: 1
+      auth_info: "domAuth98"
+    expect:
+      code: 1000
+
+  - name: rgp_leave_add_grace
+    op: advance_clock
+    params:
+      by: "+6d"
+
+  - name: rgp_delete
+    op: delete_domain
+    params:
+      name: rgp-test.example
+    expect:
+      codes: [1000, 1001]
+
+  - name: rgp_info_redemption
+    op: info_domain
+    params:
+      name: rgp-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: redemptionPeriod
+
+  - name: rgp_restore_request
+    op: restore_domain
+    params:
+      name: rgp-test.example
+      op: request
+    expect:
+      code: 1000
+
+  - name: rgp_restore_report
+    op: restore_domain
+    params:
+      name: rgp-test.example
+      op: report
+      pre_data: "Pre-delete registration data goes here."
+      post_data: "Post-restore registration data goes here."
+      del_time: "2026-03-01T10:00:00Z"
+      res_reason: "Registrant error."
+    expect:
+      code: 1000
+
+  - name: rgp_delete_again
+    op: delete_domain
+    params:
+      name: rgp-test.example
+    expect:
+      codes: [1000, 1001]
+
+  - name: rgp_advance_redemption
+    op: advance_clock
+    params:
+      by: "+30d"
+
+  - name: rgp_info_pending_delete
+    op: info_domain
+    params:
+      name: rgp-test.example
+    expect:
+      code: 1000
+      fields:
+        RGPStatus.0: pendingDelete
+
+  - name: rgp_advance_pending_delete
+    op: advance_clock
+    params:
+      by: "+5d"
+
+  - name: rgp_info_purged
+    op: info_domain
+    params:
+      name: rgp-test.example
+    expect:
+      code: 2303

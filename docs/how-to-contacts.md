@@ -119,6 +119,33 @@ Contact transfer (RFC 5733) is off by default and `contact:transfer` answers 210
 - Completion changes `clID`, sets `contact:trDate` (shown in contact info) and resets authInfo. It does not change `upDate` and does not cascade to domains that reference the contact; there is no transfer lock for contacts.
 - `host:transfer` always answers 2101, with or without the flag.
 
+## nic.at handles and empty passwords
+
+Under `--profile nicat`, `contact:create` with the id `auto` generates the handle (for example `K7Q2M9-NICAT`), and a blank `contact:pw` is accepted and stored as no authInfo. Other profiles keep `auto` as an ordinary id and answer 2003 for a blank password. See [how-to-nicat-deletion.md](how-to-nicat-deletion.md#prof-19-the-auto-contact-handle) and [PROF-20](how-to-nicat-deletion.md#prof-20-contacts-without-a-password).
+
+## Contact cleanup
+
+**Problem.** Registries delete contacts that no domain references, and the sponsor learns about it from a poll message. Without this, a client never sees its contact disappear. Request EVT-03.
+
+**Switch on.** The messages need the `contact_cleanup` poll class; the cleanup itself can run by hand or on an interval.
+- Flag: `--poll-events=contact_cleanup` (or `all`) for the messages; `--contact-cleanup-interval` for the automatic run.
+- Env var: `EPP_MOCK_POLL_EVENTS`; `EPP_MOCK_CONTACT_CLEANUP_INTERVAL`.
+- Go option: `epp.WithPollEvents(...)`, `epp.WithContactCleanupInterval(...)`; `CleanupContacts` on `SimServer`.
+- eppmock option: `eppmock.WithPollEvents(...)`, `eppmock.WithContactCleanupInterval(...)` and `CleanupContacts(ctx, registrar)` on the container and `admin.Client` (image 1.5.0 or newer).
+- Profile-file key: `poll_messages.contact_cleanup` with the placeholders `{id}`, `{date}` and `{registrar}` (wording only).
+
+**Lifecycle defaults.** No. `--lifecycle-defaults` neither enables the class nor sets an interval; the interval default is off.
+
+**Request and response.** Run a cleanup by hand with `POST /contacts/cleanup` on the admin listener (body `{"registrar": "reg-a"}`, or empty for every sponsor; answer `{"deleted": {"reg-a": ["CC1"]}}`).
+
+- Protected (never deleted): contacts referenced by a domain, with a delete prohibition status, with a pending contact transfer, or referenced by a pending action (`--pending-actions`).
+- The interval is a Go duration counted from the clock start. `none` or `0` is off, which is the default. A cleanup runs when the virtual clock crosses a boundary (a multiple of the interval). If one clock move crosses several boundaries, one cleanup runs, stamped at the latest boundary. Moving the clock back rewinds the boundary count.
+- Under `--state-scope registrar` without a registrar in the request the cleanup runs for every registry.
+
+**Poll message.** One `contact_cleanup` poll message goes to the sponsor per deleted contact: `Contact CC1 was removed by registry cleanup.` The `eurid` profile words it differently, see [profiles/eurid.md](profiles/eurid.md#poll-message-wording). It never carries panData, also with `--poll-event-pandata`.
+
+**Source and confidence.** Registry practice for orphan contacts; the mock's rules and text. No ledger rule. Confidence: behaviour documented here, wording guess. Sample: `TestContactCleanup` in `examples/admin/contact_cleanup_test.go`.
+
 ## Running the Scenario
 
 ```sh

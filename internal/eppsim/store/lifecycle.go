@@ -3,7 +3,6 @@ package store
 import (
 	"container/heap"
 	"fmt"
-	"log"
 	"slices"
 	"time"
 )
@@ -48,6 +47,27 @@ func ParseExDateMode(s string) (ExDateMode, error) {
 	return ExDateOff, fmt.Errorf("unknown exdate mode %q (want off, autorenew or expire)", s)
 }
 
+// RestoreMode says how rgp:restore completes (RFC 3915): report is the two-step flow (request, then report);
+// request restores the domain on the request itself.
+type RestoreMode string
+
+// Restore modes. The zero value "" is treated as RestoreModeReport.
+const (
+	RestoreModeReport  RestoreMode = "report"
+	RestoreModeRequest RestoreMode = "request"
+)
+
+// ParseRestoreMode parses a mode name; "" means report.
+func ParseRestoreMode(s string) (RestoreMode, error) {
+	switch RestoreMode(s) {
+	case "", RestoreModeReport:
+		return RestoreModeReport, nil
+	case RestoreModeRequest:
+		return RestoreModeRequest, nil
+	}
+	return RestoreModeReport, fmt.Errorf("restore mode must be report or request, got %q", s)
+}
+
 // GraceWindow is an active RFC 3915 grace window on a domain (Phase 21). One window per kind.
 type GraceWindow struct {
 	Kind string
@@ -84,6 +104,10 @@ func (r *Registry) graceLen(kind string) time.Duration {
 // grace is off. nd must be a private copy. Caller holds r.mu.
 func (r *Registry) openGrace(nd *Domain, kind string, at time.Time) {
 	if !r.grace {
+		return
+	}
+	if r.graceLen(kind) == 0 {
+		// kind set to none (A7): no window. Never true on the v1.4 path, where durOr always yields a positive length.
 		return
 	}
 	w := GraceWindow{Kind: kind, End: at.Add(r.graceLen(kind))}
@@ -170,13 +194,17 @@ func (r *Registry) handleExDateLocked(ev event, h *eventHeap, now time.Time, gua
 	if !ok || d.RGP != nil || !d.DeleteAt.IsZero() || !d.ExDate.Equal(ev.at) {
 		return
 	}
+	if r.scheduledDeleteLocks && !d.DelDate.IsZero() {
+		// A scheduled delete wins over autorenew and expiry: the scheduled-delete event does the work.
+		return
+	}
 	at := ev.at
 	switch r.exMode {
 	case ExDateAutoRenew:
 		if guard[d.Name] >= maxAutoRenewChain {
 			if guard[d.Name] == maxAutoRenewChain {
 				guard[d.Name]++
-				log.Printf("mock-epp-server: warning: auto-renew loop guard hit for %s", d.Name)
+				r.logf("mock-epp-server: warning: auto-renew loop guard hit for %s", d.Name)
 			}
 			return
 		}
@@ -193,7 +221,7 @@ func (r *Registry) handleExDateLocked(ev event, h *eventHeap, now time.Time, gua
 		if r.hasPollTemplate("autorenew") {
 			text = r.pollText("autorenew", text, map[string]string{"name": nd.Name, "date": ymd(at), "exdate": ymd(nd.ExDate), "registrar": nd.ClID})
 		}
-		r.pollTo(PollAutoRenew, nd.ClID, text, nil, at)
+		r.pollTo(PollAutoRenew, PollEventData{Class: "autorenew", Domain: nd.Name}, nd.ClID, text, nil, at)
 		r.pushExDateIfDue(h, nd.Name, now)
 	case ExDateExpire:
 		if d.Transfer != nil && d.Transfer.Status == TrPending {
@@ -204,9 +232,10 @@ func (r *Registry) handleExDateLocked(ev event, h *eventHeap, now time.Time, gua
 		if r.hasPollTemplate("expiry") {
 			text = r.pollText("expiry", text, map[string]string{"name": d.Name, "date": ymd(at), "exdate": ymd(d.ExDate), "registrar": d.ClID})
 		}
-		r.pollTo(PollExpiry, d.ClID, text, nil, at)
+		r.pollTo(PollExpiry, PollEventData{Class: "expiry", Domain: d.Name}, d.ClID, text, nil, at)
 		nd := cloneDomain(d)
 		nd.Grace = nil
+		nd.Case = nil
 		nd.UpDate = at
 		nd.serverDelete = true
 		// Expiry ignores delete prohibitions; the invariants forbid pendingDelete beside them, so they are dropped.
@@ -214,6 +243,13 @@ func (r *Registry) handleExDateLocked(ev event, h *eventHeap, now time.Time, gua
 			return s == "clientDeleteProhibited" || s == "serverDeleteProhibited"
 		})
 		switch {
+		case r.quarantine > 0:
+			r.enterQuarantineLocked(nd, at, true)
+			nd = r.domains[nd.Name]
+			if !now.Before(nd.Quarantine.End) {
+				heap.Push(h, event{nd.Quarantine.End, evQuarantineEnd, nd.Name})
+			}
+			return
 		case r.rgp:
 			nd.Statuses = append(nd.Statuses, "pendingDelete")
 			slices.Sort(nd.Statuses)

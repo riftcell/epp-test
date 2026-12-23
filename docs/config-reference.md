@@ -248,10 +248,22 @@ Precedence is built-in default, then profile, then env var, then explicit flag. 
 | `-renew-grace` | `EPP_MOCK_RENEW_GRACE` | `0` (= 5d with `-grace`) | Go duration, length of the renewPeriod after an explicit renew. |
 | `-autorenew-grace` | `EPP_MOCK_AUTORENEW_GRACE` | `0` (= 45d with `-grace`) | Go duration, length of the autoRenewPeriod after an auto-renew (see `-exdate-mode`). |
 | `-transfer-grace` | `EPP_MOCK_TRANSFER_GRACE` | `0` (= 5d with `-grace`) | Go duration, length of the transferPeriod after a transfer completes. |
+| `-lifecycle-defaults` | `EPP_MOCK_LIFECYCLE_DEFAULTS` | `false` | Apply the lifecycle default set of the built-in `-profile` (nicat, internetx, eurid). Needs a built-in profile and stateful mode, otherwise exit 2. Explicit flags and env vars (including `0` and `none`) win; the startup log shows the source of each value. See [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#lifecycle-defaults-and-none). |
 | `-exdate-mode` | `EPP_MOCK_EXDATE_MODE` | `off` | `off`, `autorenew` or `expire`. What happens when the virtual clock passes a domain's exDate. `off`: nothing (v1.3). `autorenew`: exDate moves forward 12 months, an autoRenewPeriod opens (with `-grace`). `expire`: server-initiated delete (RGP redemption with `-rgp`, `pendingDelete` with `-delete-grace`, else immediate purge). Other values fail startup. |
 | `-transfer-lock` | `EPP_MOCK_TRANSFER_LOCK` | `0` (off) | Go duration. A transfer request is refused with 2304 for this long after the later of crDate and trDate. `0` disables the lock. |
 | `-contact-transfer` | `EPP_MOCK_CONTACT_TRANSFER` | `false` | Enables `contact:transfer` (request, query, approve, reject, cancel). Off: `contact:transfer` keeps answering 2101. See [how-to-contacts.md](how-to-contacts.md#contact-transfer-opt-in). |
-| `-poll-events` | `EPP_MOCK_POLL_EVENTS` | none | Comma list of server-initiated poll message classes: `purge`, `expiry`, `autorenew`, `restore`, `status`, or `all`. Empty adds no messages (queue and msgIDs identical to v1.3). See [how-to-polling.md](how-to-polling.md#server-initiated-messages-opt-in). |
+| `-poll-events` | `EPP_MOCK_POLL_EVENTS` | none | Comma list of server-initiated poll message classes: `purge`, `expiry`, `autorenew`, `restore`, `status`, `registry_lock`, `registry_unlock`, `suspend`, `reinstate`, `contact_cleanup`, or `all`. Empty adds no messages (queue and msgIDs identical to v1.3). See [how-to-polling.md](how-to-polling.md#server-initiated-messages-opt-in). |
+| `-poll-event-pandata` | `EPP_MOCK_POLL_EVENT_PANDATA` | `false` (off) | Attach `domain:panData` to the `registry_lock`, `registry_unlock`, `suspend` and `reinstate` poll messages. `contact_cleanup` never gets panData. Off: messages carry text only. |
+| `-quarantine` | `EPP_MOCK_QUARANTINE` | `none` (off) | Go duration. EURid-style quarantine: a delete (and an expiry under exdate-mode `expire`) freezes the domain for this long; its last sponsor restores it with `domain:renew`; at the end it is purged with one `quarantine_purge` poll message. `none` or `0` is off. Cannot be combined with `-rgp` or `-delete-grace` (exit 2). `-lifecycle-defaults` with the eurid profile sets 960h (40 days). |
+| `-host-attr` | `EPP_MOCK_HOST_ATTR` | `false` (off) | Accept inline nameservers (`domain:hostAttr`, RFC 5731) on domain create and update. Off: `hostAttr` answers 2102. One form per domain; see [how-to-domains.md](how-to-domains.md#obj-09-inline-nameservers-hostattr). `-lifecycle-defaults` turns it on for nicat and internetx. |
+| `-restore-mode` | `EPP_MOCK_RESTORE_MODE` | `report` | `report`: `rgp:restore op="request"` enters pendingRestore and `op="report"` completes it. `request`: the request restores at once and a later report answers 2304. Any other value exits 2. See [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#prof-24-restore-on-request). |
+| `-poll-format` | `EPP_MOCK_POLL_FORMAT` | `generic` | `generic`: server-initiated poll messages carry the registry-neutral text and payloads. `profile`: the profile renders its own message format (nicat `at-ext-message`, eurid `poll-1.2:pollData`, internetx `domainrobot:foa3Notify` and `job`). It changes how a message looks, not which are queued (`-poll-events` decides that). `-lifecycle-defaults` sets `profile` for nicat, eurid and internetx. Any other value exits 2. See [how-to-polling.md](how-to-polling.md#poll-formats). |
+| `-validate-requests` | `EPP_MOCK_VALIDATE_REQUESTS` | `off` | Check every request against the embedded EPP schemas: `off`, `warn` (log and count, processing continues unchanged) or `reject` (answer 2001 with an extValue naming the offending element; the frame never reaches the fault engine or state). Applies in stateful, scripted/classified and legacy modes; replay is excluded; pre-login replies are generic (no extValue). Counted as `epp_mock_xsd_failures_total{direction="request"}`. Any other value exits 2. |
+| `-xsd-dir` | `EPP_MOCK_XSD_DIR` | none | Directory whose top-level `*.xsd` files are loaded as extra schemas for `--validate-responses` and `--validate-requests`, so a previously skipped extension namespace is validated strictly. A file whose `targetNamespace` equals a bundled schema's replaces it (the startup log lists every override); an extra file with the same name as a bundled one wins by name. A missing directory or a schema that will not load exits 2 naming the file. No effect without a validation option. Go: `epp.WithXSDDir`. |
+| `-validate-responses` | `EPP_MOCK_VALIDATE_RESPONSES` | `off` | Check every generated response against the embedded EPP schemas. Never changes wire bytes; failures are logged and counted on /metrics as `epp_mock_xsd_failures_total{direction="response"}`. An unparsable env value exits 2. |
+| `-validate-responses-include-replay` | `EPP_MOCK_VALIDATE_RESPONSES_INCLUDE_REPLAY` | `off` | Also check replayed and fixture responses. Needs `-validate-responses`, otherwise exits 2. Never changes wire bytes; failures are logged and counted on /metrics as `epp_mock_xsd_failures_total{direction="response"}`. |
+| `-contact-cleanup-interval` | `EPP_MOCK_CONTACT_CLEANUP_INTERVAL` | `none` (off) | Go duration. Delete unreferenced contacts each time the virtual clock crosses a multiple of this interval counted from the clock start; one `contact_cleanup` poll message per deleted contact. `none` or `0` is off. Several boundaries crossed in one clock move run one cleanup. See [how-to-contacts.md](how-to-contacts.md#contact-cleanup). |
+| `-pending-actions` | `EPP_MOCK_PENDING_ACTIONS` | none (off) | Comma list of `create`, `renew`, `transfer`, `update`, or `all`. Those commands answer 1001 and wait for `POST /pending/approve` or `/pending/deny`; an invalid list exits 2. See [how-to-polling.md](how-to-polling.md#pending-actions-1001). |
 | `-max-ds-records` | `EPP_MOCK_MAX_DS_RECORDS` | `8` | Maximum secDNS DS records per domain; more get 2306. Must be at least 1. |
 | `-clock` | `EPP_MOCK_CLOCK` | `frozen` | `frozen`: the virtual clock moves only when advanced. `running`: the virtual clock follows real time from `-clock-start`, so pending transfers auto-approve without clock control. Any other value fails startup. |
 | `-transfer-window` | `EPP_MOCK_TRANSFER_WINDOW` | `15s` | Go duration. A pending domain transfer is auto-approved once the virtual clock passes request time + this window. `0` disables auto-approval. Negative or invalid values fail startup. |
@@ -261,6 +273,12 @@ Precedence is built-in default, then profile, then env var, then explicit flag. 
 | `-replay` | `EPP_MOCK_REPLAY` | none | Path to a Phase 16 recording served as response fixtures after `-fixtures` (fault -> fixture -> replay -> profile -> core). Create one with `mock-epp-server recording import`; validate with `mock-epp-server recording lint <file>` (exit 0 clean, 1 findings, 2 usage). See [how-to-record-replay.md](how-to-record-replay.md). |
 | `-replay-strict` | `EPP_MOCK_REPLAY_STRICT` | false | Requires `-replay`. A command with no recorded response gets 2400 `replay: no recorded response for <command> <id>`; the session stays open. |
 | `-record` | `EPP_MOCK_RECORD` | none | Self-tap: record every exchange the mock serves to this new file (mode 0600, an existing file is refused). Login frames are never stored. |
+| `-ca-file` | `EPP_MOCK_CA_FILE` | none | Write the generated CA certificate PEM to this path (0644) so clients can verify the server. Since v1.5.0. |
+| `-fault-profile-yaml` | `EPP_MOCK_FAULT_PROFILE_YAML` | none | Inline fault profile as YAML or base64; exclusive with `-fault-profile`. Since v1.5.0. |
+| `-seed-yaml` | `EPP_MOCK_SEED_YAML` | none | Inline seed as YAML or base64, same schema as `-seed`; exclusive with `-seed`. Since v1.5.0. |
+| `-split-writes` | `EPP_MOCK_SPLIT_WRITES` | none | Write each response in chunks, `<bytes>[,<delay>]`, for example `5,10ms`. Since v1.5.0. |
+| `-tls-cert` | `EPP_MOCK_TLS_CERT` | none (generated certificate) | PEM server certificate file instead of a generated CA-signed one; needs `-tls-key`. Since v1.5.0. |
+| `-tls-key` | `EPP_MOCK_TLS_KEY` | none (generated certificate) | PEM private key file for `-tls-cert`. Since v1.5.0. |
 | `-redact` | `EPP_MOCK_REDACT` | strict | Redaction level for `-record`: `strict`, `names` or `none` (unredacted, prints a warning). |
 | `-upstream` | `EPP_MOCK_UPSTREAM` | none | Run as a recording proxy to this fixed `host:port` (verified TLS). Needs `-record`; conflicts with simulator flags such as `--state-scope`, `--clock*`, `--admin-*`, `--transfer-window`, `--rgp*`, `--poll-piggyback`, `--rand-seed`, `--delete-grace`, `--max-*`, `--auth*`, `--strict-services` (exit 2); the same settings supplied only through `EPP_MOCK_*` env vars log a warning and are ignored. See [how-to-record-replay.md](how-to-record-replay.md#recording-through-the-proxy). |
 | `-upstream-cert` | `EPP_MOCK_UPSTREAM_CERT` | none | PEM client certificate file for upstream mutual TLS. Requires `-upstream-key`. Path and contents are never logged. |
@@ -271,6 +289,8 @@ Precedence is built-in default, then profile, then env var, then explicit flag. 
 | `-admin-token` | `EPP_MOCK_ADMIN_TOKEN` | none | Bearer token for the admin listener. Prefer the env var: flags are visible in process lists. The token is never logged. |
 
 The admin listener also serves Prometheus metrics at `GET /metrics` (bearer token); see [observability.md](observability.md).
+
+The nine duration flags (`-add-grace`, `-renew-grace`, `-autorenew-grace`, `-transfer-grace`, `-transfer-lock`, `-delete-grace`, `-rgp-redemption`, `-rgp-pending-delete`, `-rgp-pending-restore`) accept `none` to disable that window.
 
 The nine lifecycle settings (`-grace` to `-poll-events`) are opt-in: with every default the mock behaves exactly as v1.3. They apply to the stateful mode only and are ignored (with a warning) in stateless mode. Mock policy choices that RFC 3915 leaves open are listed in [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#grace-periods-and-expiry-opt-in).
 
@@ -300,12 +320,34 @@ The Go module `testcontainers/eppmock` maps options to the settings above (sourc
 | `WithDeleteGrace` | `-delete-grace` | `EPP_MOCK_DELETE_GRACE` | 1.3.0 |
 | `WithRecord` | `-record` | `EPP_MOCK_RECORD` | 1.4.0 |
 | `WithGrace` | `-grace`, `-add-grace`, `-renew-grace`, `-autorenew-grace`, `-transfer-grace` | `EPP_MOCK_GRACE` and `EPP_MOCK_*_GRACE` | 1.4.0 |
+| `WithLifecycleDefaults` | `-lifecycle-defaults` | `EPP_MOCK_LIFECYCLE_DEFAULTS` | 1.5.0 |
 | `WithExdateMode` | `-exdate-mode` | `EPP_MOCK_EXDATE_MODE` | 1.4.0 |
 | `WithTransferLock` | `-transfer-lock` | `EPP_MOCK_TRANSFER_LOCK` | 1.4.0 |
 | `WithContactTransfer` | `-contact-transfer` | `EPP_MOCK_CONTACT_TRANSFER` | 1.4.0 |
-| `WithPollEvents` | `-poll-events` | `EPP_MOCK_POLL_EVENTS` | 1.4.0 |
+| `WithPollEvents` | `-poll-events` | `EPP_MOCK_POLL_EVENTS` | 1.4.0 (the registry event class names need 1.5.0) |
+| `WithPollEventPanData` | `-poll-event-pandata` | `EPP_MOCK_POLL_EVENT_PANDATA` | 1.5.0 |
+| `WithContactCleanupInterval` | `-contact-cleanup-interval` | `EPP_MOCK_CONTACT_CLEANUP_INTERVAL` | 1.5.0 |
+| `WithQuarantine` | `-quarantine` | `EPP_MOCK_QUARANTINE` | 1.5.0 |
+| `WithHostAttr` | `-host-attr` | `EPP_MOCK_HOST_ATTR` | 1.5.0 |
+| `WithRestoreMode` | `-restore-mode` | `EPP_MOCK_RESTORE_MODE` | 1.5.0 |
+| `WithPollFormat` | `-poll-format` | `EPP_MOCK_POLL_FORMAT` | 1.5.0 |
+| `WithValidateRequests` | `-validate-requests` | `EPP_MOCK_VALIDATE_REQUESTS` | 1.5.0 |
+| `WithXSDDir` | `-xsd-dir` | `EPP_MOCK_XSD_DIR` | 1.5.0 |
+| `WithValidateResponses` | `-validate-responses` | `EPP_MOCK_VALIDATE_RESPONSES` | 1.5.0 |
+| `WithValidateReplayedResponses` | `-validate-responses-include-replay` | `EPP_MOCK_VALIDATE_RESPONSES_INCLUDE_REPLAY` | 1.5.0 |
+| `WithPendingActions` | `-pending-actions` | `EPP_MOCK_PENDING_ACTIONS` | 1.5.0 |
 | `WithProfileFile`, `WithProfileFileBytes` | `-profile-file` | `EPP_MOCK_PROFILE_FILE` | 1.4.0 |
 | `WithRecord` | `-redact` | `EPP_MOCK_REDACT` | 1.4.0 |
+| `WithFaultProfileYAML` | `-fault-profile-yaml` | `EPP_MOCK_FAULT_PROFILE_YAML` | 1.5.0 |
+| `WithSeedYAML` | `-seed-yaml` | `EPP_MOCK_SEED_YAML` | 1.5.0 |
+| `WithSplitWrites` | `-split-writes` | `EPP_MOCK_SPLIT_WRITES` / `RRI_MOCK_SPLIT_WRITES` | 1.5.0 |
+| `WithTLSFiles` | `-tls-cert`, `-tls-key` | `EPP_MOCK_TLS_CERT` / `EPP_MOCK_TLS_KEY` | 1.5.0 |
+| `WithMalformedFrame` | `-malformed-frame` | `RRI_MOCK_MALFORMED_FRAME` | 1.5.0 |
+| `WithRRIStateful` | `-mode` | `RRI_MOCK_MODE` | 1.5.0 |
+| `WithRRIPreset` | `-profile` | `RRI_MOCK_PROFILE` | 1.5.0 |
+| `WithRRIFaultMismatch` | `-fault-mismatch` | `RRI_MOCK_FAULT_MISMATCH` | 1.5.0 |
+| `WithPollEvents` with `PollRegistryLock`, `PollRegistryUnlock`, `PollSuspend`, `PollReinstate` or `PollContactCleanup` | `-poll-events` | `EPP_MOCK_POLL_EVENTS` | 1.5.0 (other classes 1.4.0) |
+| `GraceNone` | `-delete-grace` and the other grace flags (value `none`)` | `EPP_MOCK_DELETE_GRACE` | 1.5.0 |
 
 `docker build .` now builds the mock-server image (the `mock-servers` stage is last). The conformance runner image needs `docker build --target conformance .`.
 
@@ -368,3 +410,20 @@ Never commit a users file with real credentials.
 |------|---------|---------|---------|
 | `-addr` | `RRI_MOCK_ADDR` | `127.0.0.1:7701` | TCP listen address. |
 | `-max-frame` | `RRI_MOCK_MAX_FRAME` | `65536` | Maximum frame payload in bytes; larger frames are logged and the connection is closed. |
+| `-admin-addr` | `RRI_MOCK_ADMIN_ADDR` | none (no admin listener) | Stateful admin API address host:port; no admin listener when unset. Since v1.5.0. |
+| `-admin-token` | `RRI_MOCK_ADMIN_TOKEN` | none | Stateful admin API bearer token (prefer the env var over the flag). Since v1.5.0. |
+| `-clock` | `RRI_MOCK_CLOCK` | frozen | Stateful clock, `frozen` or `running`. Since v1.5.0. |
+| `-clock-start` | `RRI_MOCK_CLOCK_START` | now | Stateful virtual clock start (RFC 3339). Since v1.5.0. |
+| `-failed-window` | `RRI_MOCK_FAILED_WINDOW` | 720h | Stateful failed-domain window, for example `24h` (preset `denic-test`: `24h`). Since v1.5.0. |
+| `-failing-domain` | `RRI_MOCK_FAILING_DOMAIN` | none | Comma list of domains that fail the delegation check. Since v1.5.0. |
+| `-failing-ns` | `RRI_MOCK_FAILING_NS` | none | Comma list of nameservers that fail the delegation check. Since v1.5.0. |
+| `-fault-mismatch` | `RRI_MOCK_FAULT_MISMATCH` | none | Mismatch fault selector, for example `domain:info`, `contact:check`, `domain:*` or `*`. Since v1.5.0. |
+| `-malformed-frame` | `RRI_MOCK_MALFORMED_FRAME` | none | Corrupt the first response: `length_overflow`, `length_huge`, `zero_length`, `short_header` or `truncate_close`. Since v1.5.0. |
+| `-mode` | `RRI_MOCK_MODE` | scripted (v1.4 behaviour) | `scripted` keeps v1.4 behaviour; `stateful` runs the documentation-based stateful simulator. Since v1.5.0. |
+| `-profile` | `RRI_MOCK_PROFILE` | none | Stateful preset, `generic` or `denic-test`. Since v1.5.0. |
+| `-rand-seed` | `RRI_MOCK_RAND_SEED` | random, logged | Seed for reproducible delay ranges; logged when random. Since v1.5.0. |
+| `-rgp-redemption` | `RRI_MOCK_RGP_REDEMPTION` | 720h | Stateful redemption period, for example `24h` (preset `denic-test`: `24h`). Since v1.5.0. |
+| `-seed-file` | `RRI_MOCK_SEED` | none | Stateful seed YAML file. Since v1.5.0. |
+| `-seed-yaml` | `RRI_MOCK_SEED_YAML` | none | Stateful seed as inline YAML or base64. Since v1.5.0. |
+| `-split-writes` | `RRI_MOCK_SPLIT_WRITES` | none | Write responses in pieces, `<bytes>[,<pause>]`, for example `8,10ms`. Since v1.5.0. |
+| `-user` | `RRI_MOCK_USERS` | none (open login) | Stateful login `ID:MD5HEX`, repeatable; the env var takes a comma list. No users means open login. Since v1.5.0. |

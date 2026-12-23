@@ -9,6 +9,12 @@ import (
 // events - transfer auto-approval, RGP transitions and non-RGP purges. Every exported command calls it first under
 // the write lock. Caller holds r.mu (write).
 func (r *Registry) expireLocked(now time.Time) {
+	r.processDueLocked(now)
+	r.cleanupTickLocked(now)
+}
+
+// processDueLocked is the event pass of expireLocked. Caller holds r.mu (write).
+func (r *Registry) processDueLocked(now time.Time) {
 	dueT := !r.nextTransfer.IsZero() && !now.Before(r.nextTransfer)
 	dueP := !r.nextPurge.IsZero() && !now.Before(r.nextPurge)
 	defer r.pruneGrace(now)
@@ -51,7 +57,7 @@ func (r *Registry) expireLocked(now time.Time) {
 				if r.hasPollTemplate("restore") {
 					text = r.pollText("restore", text, map[string]string{"name": d.Name, "date": ymd(ev.at), "registrar": d.ClID, "result": "failed"})
 				}
-				r.pollTo(PollRestore, d.ClID, text, &PanView{Name: d.Name, Result: false, Date: lapseDate}, ev.at)
+				r.pollTo(PollRestore, PollEventData{Class: "restore", Domain: d.Name}, d.ClID, text, &PanView{Name: d.Name, Result: false, Date: lapseDate}, ev.at)
 			}
 			if nd == nil {
 				r.pollPurge(d, ev.at)
@@ -62,8 +68,16 @@ func (r *Registry) expireLocked(now time.Time) {
 			if at := maxTime(r.domainDeadline(nd), ev.at); !now.Before(at) {
 				heap.Push(h, event{at, evRGP, ev.name})
 			}
+		case evScheduledDelete:
+			r.scheduledDeleteDueLocked(d, ev, h, now)
+		case evCaseHold:
+			r.caseHoldDueLocked(d, ev)
+		case evCaseDelete:
+			r.caseDeleteDueLocked(d, ev, h, now)
+		case evQuarantineEnd:
+			r.quarantineEndLocked(d, ev)
 		case evNonRGPPurge:
-			if d.RGP != nil || d.DeleteAt.IsZero() || d.DeleteAt.Add(r.deleteGrace).After(ev.at) {
+			if d.RGP != nil || d.Quarantine != nil || d.DeleteAt.IsZero() || d.DeleteAt.Add(r.deleteGrace).After(ev.at) {
 				continue
 			}
 			r.pollPurge(d, ev.at)
@@ -93,11 +107,29 @@ func (r *Registry) purgeDomainLocked(d *Domain) {
 	}
 }
 
+// nextDomainEventAt is domainDeadline or the scheduled delete date, whichever is earlier (zero = none).
+func (r *Registry) nextDomainEventAt(d *Domain) time.Time {
+	at := r.domainDeadline(d)
+	if !d.DelDate.IsZero() && (at.IsZero() || d.DelDate.Before(at)) {
+		at = d.DelDate
+	}
+	if c := d.Case; c != nil {
+		ct := c.Delete
+		if !c.Held {
+			ct = c.Deactivate
+		}
+		if at.IsZero() || ct.Before(at) {
+			at = ct
+		}
+	}
+	return at
+}
+
 // scheduleNextPurge recomputes r.nextPurge as the earliest domainDeadline (delete-grace purge or RGP transition). Caller holds r.mu.
 func (r *Registry) scheduleNextPurge() {
 	r.nextPurge = time.Time{}
 	for _, d := range r.domains {
-		at := r.domainDeadline(d)
+		at := r.nextDomainEventAt(d)
 		if at.IsZero() {
 			continue
 		}

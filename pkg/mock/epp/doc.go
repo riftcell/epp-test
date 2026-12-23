@@ -27,10 +27,15 @@
 //
 // Lifecycle realism is off by default: WithGrace (needs WithRGP), WithExpiryMode, WithTransferLock,
 // WithContactTransfer and WithPollEvents switch on grace statuses, expiry handling, transfer locks, contact
-// transfers and server-initiated poll messages.
+// transfers and server-initiated poll messages. WithHostAttr accepts inline nameservers (hostAttr) and
+// WithRestoreMode("request") makes rgp:restore op=request restore at once. WithPollFormat("profile") renders
+// poll messages in the registry-specific format instead of the generic one.
 //
 // Response fixtures (WithFixturesFile, WithFixturesYAML) override matched responses ahead of the stateful core;
 // see docs/how-to-fixtures.md.
+//
+// WithValidateResponses(t) validates every generated response against the embedded EPP schemas and fails t
+// through t.Errorf on the first schema-invalid one; WithValidateReplayedResponses adds replay and fixture output.
 //
 // Each server instance is per-test with automatic t.Cleanup teardown.
 // goleak.VerifyTestMain in TestMain detects goroutine leaks across parallel tests.

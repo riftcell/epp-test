@@ -26,6 +26,8 @@ type StepResult struct {
 	Passed  bool
 	Elapsed time.Duration
 	Err     string // empty when the step passed
+	// Warnings holds schema warnings raised during the step (validate: warn); omitted when empty.
+	Warnings []string `json:",omitempty"`
 }
 
 // Package-level collector guarded by mu.

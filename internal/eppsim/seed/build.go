@@ -123,11 +123,32 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 			sd.DS = append(sd.DS, store.DSRecord{KeyTag: e.KeyTag, Alg: e.Alg, DigestType: e.DigestType, Digest: e.Digest})
 		}
 		sd.MaxSigLife = d.MaxSigLife
+		for _, a := range d.NSAttr {
+			sd.NSAttr = append(sd.NSAttr, store.SnapHostAttr{Name: a.Name, Addrs: a.Addrs})
+		}
+		sd.Withdrawn, sd.ZD = d.Withdrawn, d.ZD
+		sd.RegistryLock, sd.LockAdded = d.RegistryLock, d.RegistryLockOwned
+		sd.Suspended, sd.HoldAdded = d.Suspended, d.Suspended && !d.HoldPreset
 		if d.RGP != nil {
 			sd.RGP = &store.RGPState{
 				Status:  d.RGP.Status,
 				ResTime: errs.date("domain", d.Name, "rgp.resTime", d.RGP.ResTime, start, time.Time{}),
 				PDStart: errs.date("domain", d.Name, "rgp.pendingDeleteStart", d.RGP.PendingDeleteStart, start, time.Time{}),
+			}
+		}
+		sd.ScheduledDelete = errs.date("domain", d.Name, "scheduledDelete", d.ScheduledDelete, start, time.Time{})
+		if d.Quarantine != nil {
+			sd.Quarantine = &store.QuarantineState{
+				Start: errs.date("domain", d.Name, "quarantine.start", d.Quarantine.Start, start, time.Time{}),
+				End:   errs.date("domain", d.Name, "quarantine.end", d.Quarantine.End, start, time.Time{}),
+			}
+		}
+		if d.Case != nil {
+			sd.Case = &store.SnapCase{
+				Opened:     errs.date("domain", d.Name, "case.opened", d.Case.Opened, start, time.Time{}),
+				Deactivate: errs.date("domain", d.Name, "case.deactivation", d.Case.Deactivation, start, time.Time{}),
+				Delete:     errs.date("domain", d.Name, "case.deletion", d.Case.Deletion, start, time.Time{}),
+				Held:       d.Case.Held, HoldAdded: d.Case.HoldAdded,
 			}
 		}
 		for i, w := range d.Grace {
@@ -178,7 +199,7 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 			}
 		}
 		out.Transfers = append(out.Transfers, store.SnapTransfer{
-			Domain: t.Domain, ReID: t.To, Months: months,
+			Domain: t.Domain, ReID: t.To, Months: months, Ext: snapExt(t.Ext), NackReason: t.NackReason,
 			ReDate: errs.date("transfer", t.Domain, "reDate", t.ReDate, start, start),
 		})
 	}
@@ -189,24 +210,7 @@ func (s *Seed) Build(start time.Time) (store.Snapshot, error) {
 		})
 	}
 	for i, m := range s.Messages {
-		key := "messages[" + strconv.Itoa(i) + "]"
-		sm := store.SnapMessage{
-			ClID: m.ClID, Text: m.Msg, ResData: m.ResData,
-			QDate: errs.date("message", key, "qDate", m.QDate, start, start),
-		}
-		if m.Transfer != nil {
-			tr := m.Transfer
-			sm.Transfer = &store.TransferView{
-				Name: tr.Name, Status: tr.TrStatus, ReID: tr.ReID, AcID: tr.AcID, Contact: tr.Object == "contact",
-				ReDate: errs.date("message", key, "transfer.reDate", tr.ReDate, start, time.Time{}),
-				AcDate: errs.date("message", key, "transfer.acDate", tr.AcDate, start, time.Time{}),
-				ExDate: errs.date("message", key, "transfer.exDate", tr.ExDate, start, time.Time{}),
-			}
-		}
-		if p := m.Pan; p != nil {
-			sm.Pan = &store.PanView{Name: p.Name, Result: p.Result, Date: errs.date("message", key, "panData.date", p.Date, start, start)}
-		}
-		out.Messages = append(out.Messages, sm)
+		out.Messages = append(out.Messages, messageToSnap(m, "messages["+strconv.Itoa(i)+"]", start, &errs))
 	}
 	if len(errs) > 0 {
 		return store.Snapshot{}, errors.Join(errs...)
@@ -232,4 +236,53 @@ func (s *Seed) Check(start time.Time, o store.Options) (store.Snapshot, error) {
 func (s *Seed) Counts() string {
 	return fmt.Sprintf("contacts=%d hosts=%d domains=%d transfers=%d messages=%d",
 		len(s.Contacts), len(s.Hosts), len(s.Domains), len(s.Transfers), len(s.Messages))
+}
+
+// messageToSnap converts one seed message; dates resolve against start and default to it.
+func messageToSnap(m Message, key string, start time.Time, errs *buildErrs) store.SnapMessage {
+	sm := store.SnapMessage{
+		ClID: m.ClID, Text: m.Msg, ResData: m.ResData, Ext: m.Ext,
+		QDate: errs.date("message", key, "qDate", m.QDate, start, start),
+	}
+	if m.Transfer != nil {
+		tr := m.Transfer
+		sm.Transfer = &store.TransferView{
+			Name: tr.Name, Status: tr.TrStatus, ReID: tr.ReID, AcID: tr.AcID, Contact: tr.Object == "contact",
+			ReDate: errs.date("message", key, "transfer.reDate", tr.ReDate, start, time.Time{}),
+			AcDate: errs.date("message", key, "transfer.acDate", tr.AcDate, start, time.Time{}),
+			ExDate: errs.date("message", key, "transfer.exDate", tr.ExDate, start, time.Time{}),
+		}
+	}
+	if p := m.Pan; p != nil {
+		sm.Pan = &store.PanView{
+			Name: p.Name, Result: p.Result, ClTRID: p.ClTRID, SvTRID: p.SvTRID,
+			Date: errs.date("message", key, "panData.date", p.Date, start, start),
+		}
+	}
+	return sm
+}
+
+// MessageToStore converts a seed-shaped message to a store.Message; relative dates resolve against now. The payload
+// XML (resData, ext) is not validated here.
+func MessageToStore(m Message, now time.Time) (store.Message, error) {
+	var errs buildErrs
+	sm := messageToSnap(m, "message", now.UTC(), &errs)
+	if len(errs) > 0 {
+		return store.Message{}, errors.Join(errs...)
+	}
+	return store.Message{QDate: sm.QDate, Text: sm.Text, Transfer: sm.Transfer, Pan: sm.Pan, ResData: sm.ResData, Ext: sm.Ext}, nil
+}
+
+func snapExt(e *TransferExt) *store.SnapTransferExt {
+	if e == nil {
+		return nil
+	}
+	out := &store.SnapTransferExt{NS: e.NS, Registrant: e.Registrant, NSEntry: e.NSEntry}
+	for _, a := range e.NSAttr {
+		out.NSAttr = append(out.NSAttr, store.SnapHostAttr{Name: a.Name, Addrs: a.Addrs})
+	}
+	for _, c := range e.Contacts {
+		out.Contacts = append(out.Contacts, store.DomainContact{Type: c.Type, ID: c.ID})
+	}
+	return out
 }

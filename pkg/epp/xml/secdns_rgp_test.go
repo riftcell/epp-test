@@ -6,9 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nbio/xml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	xml "github.com/riftcell/epp-test/internal/xmlns"
 
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
 )

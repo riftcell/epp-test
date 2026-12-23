@@ -1,6 +1,23 @@
-.PHONY: all test test-compat test-testcontainers test-testcontainers-local test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version print-image check-overview docker-release docker-push release verify-release lint-shell pre-push hooks mock-epp-server mock-rri-server
+.PHONY: lint-tool all test test-compat test-testcontainers test-testcontainers-local test-rri-conformance test-unit test-unit-rest test-simulator test-golden test-smoke fuzz test-integration vet fmt lint lint-fix govulncheck build tidy clean docker-build docker-run docker-test docker-selftest docker-mock-servers print-version print-image check-overview docker-release docker-push release verify-release lint-shell pre-push hooks mock-epp-server mock-rri-server size-check test-xsd
+
+# The pinned lint-tool rule below precedes `all`; keep bare `make` running `all`.
+.DEFAULT_GOAL := all
 
 TC_DIR := testcontainers/eppmock
+
+GOLANGCI_LINT_VERSION := v2.16.0
+# GOVERSION can carry experiment suffixes such as "go1.26.12-X:nodwarf5"; a ':' in a target name breaks make.
+GO_VERSION_TAG := $(subst :,_,$(firstword $(shell go env GOVERSION)))
+LINT_BIN := $(CURDIR)/.bin/golangci-lint-$(GOLANGCI_LINT_VERSION)-$(GO_VERSION_TAG)
+GOLANGCI_LINT := $(LINT_BIN)
+
+$(LINT_BIN):
+	mkdir -p .bin
+	GOBIN="$(LINT_BIN).tmp" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+	mv $(LINT_BIN).tmp/golangci-lint $(LINT_BIN)
+	rm -rf $(LINT_BIN).tmp
+
+lint-tool: $(LINT_BIN)
 
 # Release version: the VERSION file is the single source of truth (also asserted by the eppmock module drift test).
 RELEASE_VERSION := $(shell cat VERSION)
@@ -25,9 +42,18 @@ test-testcontainers:
 	cd $(TC_DIR) && go test -tags docker -count=1 -v ./...
 
 # Run the Testcontainers module tests against locally built images (labelled :dev and an unlabelled "old" image).
+# The dev image claims 1.5.0 so options gated at 1.5.0 run instead of skipping; override with TC_DEV_VERSION.
+TC_DEV_VERSION ?= 1.5.0-dev+$(GIT_SHA)
+test-testcontainers-local: VERSION := $(TC_DEV_VERSION)
 test-testcontainers-local: docker-mock-servers
 	docker build --target mock-servers --build-arg VERSION= -t $(IMAGE):unlabelled .
 	cd $(TC_DIR) && EPPMOCK_IMAGE=$(IMAGE):dev EPPMOCK_UNLABELLED_IMAGE=$(IMAGE):unlabelled go test -tags docker -count=1 -v ./...
+
+# go-rriclient conformance against the stateful RRI mock: offline oracle suite plus the image-level pass
+# (the image pass needs Docker and honours EPPMOCK_IMAGE; it skips when the image is older than 1.5.0).
+test-rri-conformance:
+	go test -tags unit -race -count=1 -run 'TestOracle|TestSurface' ./pkg/mock/rri/
+	cd $(TC_DIR) && go test -tags docker -count=1 -run TestRRIConformanceImage ./...
 
 # Run unit tests (mock-server-backed, offline).
 # -race: detect data races early (mock servers use goroutines)
@@ -46,10 +72,18 @@ test-simulator:
 test-golden:
 	go test -tags unit -count=1 -v -run 'Golden' ./internal/eppsim/
 
-# v1.3 compatibility guard (DEBT-06): stateless goldens identical to tag v1.3.0 plus stateful per-profile transcripts at zero v1.4 options.
+# v1.3 and v1.4 compatibility guards (DEBT-06, DEBT-10/11/12): frozen goldens plus compat tests.
 test-compat:
 	bash scripts/check-golden-v13.sh
-	go test -tags unit -count=1 -run 'TestV13Compat|Golden' ./internal/eppsim/
+	bash scripts/check-golden-v14.sh
+	go test -tags unit -count=1 -run 'TestV13Compat|Golden|TestV14Compat|TestV15Compat|TestMetricsSeriesV14|TestBuildersV14' ./internal/eppsim/
+	go test -tags unit -count=1 -run 'TestV15Compat' ./internal/eppsim/admin/
+	go test -tags unit -count=1 -run 'CompatV14' ./cmd/mock-rri-server/ ./cmd/mock-epp-server/ ./pkg/mock/rri/
+	go test -tags unit -count=1 -run 'TestXMLCorpusV14|TestClientFramesV14' ./pkg/epp/xml/ ./pkg/registrar/epp/
+
+# XSD validation of golden transcripts, poll payloads and generated frames against the IETF core schemas (XSD-10).
+test-xsd:
+	go test -tags unit -count=1 -run 'TestGoldenTranscriptsValidate|TestPollPayloadsValidate|TestSweepGeneratedFramesValidate|TestProvenance' ./internal/eppxsd/ ./internal/eppsim/
 
 # Unit tests outside the simulator packages (CI build-test; test-unit still runs everything).
 test-unit-rest:
@@ -97,23 +131,23 @@ fmt:
 	go fmt ./...
 	cd $(TC_DIR) && go fmt ./...
 
-# Lint all packages in every build mode. Requires golangci-lint in PATH.
+# Lint all packages in every build mode.
 # Untagged lint skips tagged test files entirely (reporting a misleading "0 issues"),
 # so unit and integration are linted explicitly — same gap `vet` closes above.
-# Install: curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b $(go env GOPATH)/bin v2.12.2
-lint: fmt lint-shell
-	golangci-lint run ./...
-	golangci-lint run --build-tags=unit ./...
-	golangci-lint run --build-tags=integration ./...
-	golangci-lint run --build-tags=smoke ./...
-	cd $(TC_DIR) && golangci-lint run ./... && golangci-lint run --build-tags=docker ./...
+# The pinned linter is built by 'make lint-tool' into .bin/ with the current go; no GOTOOLCHAIN override is needed.
+lint: fmt lint-shell lint-tool
+	$(GOLANGCI_LINT) run ./...
+	$(GOLANGCI_LINT) run --build-tags=unit ./...
+	$(GOLANGCI_LINT) run --build-tags=integration ./...
+	$(GOLANGCI_LINT) run --build-tags=smoke ./...
+	cd $(TC_DIR) && $(GOLANGCI_LINT) run ./... && $(GOLANGCI_LINT) run --build-tags=docker ./...
 
-lint-fix: fmt
-	golangci-lint run --fix ./...
-	golangci-lint run --build-tags=unit --fix ./...
-	golangci-lint run --build-tags=integration --fix ./...
-	golangci-lint run --build-tags=smoke --fix ./...
-	cd $(TC_DIR) && golangci-lint run --fix ./... && golangci-lint run --build-tags=docker --fix ./...
+lint-fix: fmt lint-tool
+	$(GOLANGCI_LINT) run --fix ./...
+	$(GOLANGCI_LINT) run --build-tags=unit --fix ./...
+	$(GOLANGCI_LINT) run --build-tags=integration --fix ./...
+	$(GOLANGCI_LINT) run --build-tags=smoke --fix ./...
+	cd $(TC_DIR) && $(GOLANGCI_LINT) run --fix ./... && $(GOLANGCI_LINT) run --build-tags=docker --fix ./...
 
 # Scan the module for known vulnerabilities. Requires govulncheck in PATH.
 # govulncheck's -test flag defaults to false, so a bare scan skips every //go:build unit
@@ -220,6 +254,10 @@ lint-shell:
 	fi
 
 # Fast checks run by the pre-push hook (make hooks): shell lint and the Docker Hub overview limits.
+# Fail when a release binary exceeds its byte cap in scripts/size-budget.txt (OBS-08). Offline once modules are downloaded.
+size-check:
+	bash scripts/size-check.sh
+
 pre-push: lint-shell check-overview
 
 # Opt-in: point git at .githooks so every push runs `make pre-push` first.

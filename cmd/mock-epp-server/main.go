@@ -39,10 +39,22 @@
 //	-exdate-mode       EPP_MOCK_EXDATE_MODE       off (default), autorenew or expire at exDate
 //	-transfer-lock     EPP_MOCK_TRANSFER_LOCK     reject transfers this long after create/transfer (default 0 = off)
 //	-contact-transfer  EPP_MOCK_CONTACT_TRANSFER  enable contact transfer commands (default off)
-//	-poll-events       EPP_MOCK_POLL_EVENTS       server-initiated poll classes: purge,expiry,autorenew,restore,status or all
+//	-host-attr         EPP_MOCK_HOST_ATTR         accept inline nameservers (domain:hostAttr); default off (2102)
+//	-validate-responses EPP_MOCK_VALIDATE_RESPONSES check generated responses against the embedded schemas (default off)
+//	-validate-responses-include-replay EPP_MOCK_VALIDATE_RESPONSES_INCLUDE_REPLAY also check replay and fixture responses (default off)
+//	-poll-format       EPP_MOCK_POLL_FORMAT       poll message format: generic (default) or profile (registry-specific payloads)
+//	-restore-mode      EPP_MOCK_RESTORE_MODE      rgp:restore flow: report (two-step, default) or request (restore at once)
+//	-poll-events       EPP_MOCK_POLL_EVENTS       server-initiated poll classes: purge,expiry,autorenew,restore,status,registry_lock,registry_unlock,suspend,reinstate,contact_cleanup or all
+//	-poll-event-pandata EPP_MOCK_POLL_EVENT_PANDATA attach domain:panData to registry_lock/unlock, suspend, reinstate messages (default off)
+//	-pending-actions   EPP_MOCK_PENDING_ACTIONS   commands that become pending actions awaiting approval: create,renew,transfer,update or all (default off)
+//	-contact-cleanup-interval EPP_MOCK_CONTACT_CLEANUP_INTERVAL delete unreferenced contacts each time the virtual clock crosses this interval (default off)
+//	-quarantine        EPP_MOCK_QUARANTINE        EURid-style quarantine after delete or expiry, restorable by renew (default off)
 //	-transfer-window   EPP_MOCK_TRANSFER_WINDOW   auto-approve pending transfers after this long (default 15s, 0 disables)
 //	-poll-piggyback    EPP_MOCK_POLL_PIGGYBACK    add msgQ to every logged-in response (true|false)
 //	-seed              EPP_MOCK_SEED              YAML seed file loaded at startup and restored by reset
+//	-seed-yaml         EPP_MOCK_SEED_YAML         inline seed YAML or base64 (exclusive with -seed)
+//	-fault-profile-yaml EPP_MOCK_FAULT_PROFILE_YAML inline fault profile YAML or base64 (exclusive with -fault-profile)
+//	-split-writes      EPP_MOCK_SPLIT_WRITES      <bytes>[,<delay>] write each response in chunks
 //	-fixtures          EPP_MOCK_FIXTURES          YAML response fixtures (fault -> fixture -> replay -> profile -> core)
 //	-replay            EPP_MOCK_REPLAY            recording replayed as response fixtures after -fixtures
 //	-replay-strict     EPP_MOCK_REPLAY_STRICT     unmatched commands get 2400 instead of falling through (needs -replay)
@@ -51,6 +63,9 @@
 //	-admin-addr        EPP_MOCK_ADMIN_ADDR        opt-in HTTP admin listener (default: none)
 //	-admin-token       EPP_MOCK_ADMIN_TOKEN       bearer token for the admin listener (required off loopback)
 //	-san               EPP_MOCK_SAN               comma-separated extra certificate SANs (IPs and DNS names)
+//	-tls-cert          EPP_MOCK_TLS_CERT          PEM server certificate to use instead of a generated one (needs -tls-key)
+//	-tls-key           EPP_MOCK_TLS_KEY           PEM private key for -tls-cert
+//	-ca-file           EPP_MOCK_CA_FILE           write the generated CA certificate PEM to this path (0644); also served at GET /ca.pem
 //
 // Named registry profiles are modelled on public registry documentation: documentation-based,
 // not OT&E-verified. They need -mode stateful (exit 2 otherwise). -profile (registry behaviour)
@@ -80,6 +95,7 @@
 //	mock-epp-server fixtures lint <file>   validate a fixture file (exit 0 valid, 1 errors, 2 usage)
 //	mock-epp-server recording import [--format auto|frames|xml] [--redact strict|names|none] -o <out.yaml> <in|->
 //	mock-epp-server recording lint <file>  fail on unredacted secrets or personal data in a recording
+//	mock-epp-server healthcheck [-target auto|epp|rri] [-addr host:port] [-timeout 3s]  exit 0 if a mock server answers, else 1
 //
 // Usage:
 //
@@ -96,6 +112,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -120,7 +137,10 @@ import (
 	"github.com/riftcell/epp-test/internal/eppsim/admin"
 	"github.com/riftcell/epp-test/internal/eppsim/fixture"
 	"github.com/riftcell/epp-test/internal/eppsim/profile"
+	"github.com/riftcell/epp-test/internal/eppsim/promreg"
 	simseed "github.com/riftcell/epp-test/internal/eppsim/seed"
+	"github.com/riftcell/epp-test/internal/eppsim/store"
+	"github.com/riftcell/epp-test/internal/healthprobe"
 	"github.com/riftcell/epp-test/pkg/epp/frame"
 	"github.com/riftcell/epp-test/pkg/epp/record"
 	"github.com/riftcell/epp-test/pkg/fault"
@@ -159,25 +179,31 @@ const (
 	envRGPPendingDelete  = "EPP_MOCK_RGP_PENDING_DELETE"
 	envRGPPendingRestore = "EPP_MOCK_RGP_PENDING_RESTORE"
 
-	envMode           = "EPP_MOCK_MODE"
-	envAuth           = "EPP_MOCK_AUTH"
-	envAuthFile       = "EPP_MOCK_AUTH_FILE"
-	envAuthUsers      = "EPP_MOCK_AUTH_USERS"
-	envStrictServices = "EPP_MOCK_STRICT_SERVICES"
-	envStateScope     = "EPP_MOCK_STATE_SCOPE"
-	envClockStart     = "EPP_MOCK_CLOCK_START"
-	envRandSeed       = "EPP_MOCK_RAND_SEED"
-	envDeleteGrace    = "EPP_MOCK_DELETE_GRACE"
-	envClock          = "EPP_MOCK_CLOCK"
-	envTransferWindow = "EPP_MOCK_TRANSFER_WINDOW"
-	envPollPiggyback  = "EPP_MOCK_POLL_PIGGYBACK"
-	envSeed           = "EPP_MOCK_SEED"
-	envFixtures       = "EPP_MOCK_FIXTURES"
-	envProfile        = "EPP_MOCK_PROFILE"
-	envProfileFile    = "EPP_MOCK_PROFILE_FILE"
-	envAdminAddr      = "EPP_MOCK_ADMIN_ADDR"
-	envAdminToken     = "EPP_MOCK_ADMIN_TOKEN" //nolint:gosec // env var name, not a credential
-	envSAN            = "EPP_MOCK_SAN"
+	envMode             = "EPP_MOCK_MODE"
+	envAuth             = "EPP_MOCK_AUTH"
+	envAuthFile         = "EPP_MOCK_AUTH_FILE"
+	envAuthUsers        = "EPP_MOCK_AUTH_USERS"
+	envStrictServices   = "EPP_MOCK_STRICT_SERVICES"
+	envStateScope       = "EPP_MOCK_STATE_SCOPE"
+	envClockStart       = "EPP_MOCK_CLOCK_START"
+	envRandSeed         = "EPP_MOCK_RAND_SEED"
+	envFaultProfileYAML = "EPP_MOCK_FAULT_PROFILE_YAML"
+	envSeedYAML         = "EPP_MOCK_SEED_YAML"
+	envSplitWrites      = "EPP_MOCK_SPLIT_WRITES"
+	envDeleteGrace      = "EPP_MOCK_DELETE_GRACE"
+	envClock            = "EPP_MOCK_CLOCK"
+	envTransferWindow   = "EPP_MOCK_TRANSFER_WINDOW"
+	envPollPiggyback    = "EPP_MOCK_POLL_PIGGYBACK"
+	envSeed             = "EPP_MOCK_SEED"
+	envFixtures         = "EPP_MOCK_FIXTURES"
+	envProfile          = "EPP_MOCK_PROFILE"
+	envProfileFile      = "EPP_MOCK_PROFILE_FILE"
+	envAdminAddr        = "EPP_MOCK_ADMIN_ADDR"
+	envAdminToken       = "EPP_MOCK_ADMIN_TOKEN" //nolint:gosec // env var name, not a credential
+	envSAN              = "EPP_MOCK_SAN"
+	envTLSCert          = "EPP_MOCK_TLS_CERT"
+	envTLSKey           = "EPP_MOCK_TLS_KEY"
+	envCAFile           = "EPP_MOCK_CA_FILE"
 )
 
 // envString returns the trimmed value of key, or fallback when unset or blank.
@@ -287,8 +313,12 @@ func explicitSettings(given map[string]bool) eppsim.ExplicitSettings {
 		ExDateMode:      settingExplicit(given, "exdate-mode", envExdateMode),
 		TransferLock:    settingExplicit(given, "transfer-lock", envTransferLock),
 		ContactTransfer: settingExplicit(given, "contact-transfer", envContactTransfer),
+		HostAttr:        settingExplicit(given, "host-attr", envHostAttr),
+		RestoreMode:     settingExplicit(given, "restore-mode", envRestoreMode),
+		PollFormat:      settingExplicit(given, "poll-format", envPollFormat),
 		RGP:             settingExplicit(given, "rgp", envRGP),
 		DeleteGrace:     settingExplicit(given, "delete-grace", envDeleteGrace),
+		Quarantine:      settingExplicit(given, "quarantine", envQuarantine),
 	}
 }
 
@@ -381,10 +411,33 @@ func loadFaultProfile(
 	responseDelay string,
 	disconnectAfter int,
 	malformedFrame, faultMismatch string,
+	inlineYAML, splitWrites string,
 ) (fault.FaultProfile, error) {
-	faultProf, err := fault.LoadProfile(profilePath)
-	if err != nil {
-		return fault.FaultProfile{}, fmt.Errorf("load fault faultProf: %w", err)
+	var (
+		faultProf fault.FaultProfile
+		err       error
+	)
+	switch {
+	case profilePath != "" && inlineYAML != "":
+		return fault.FaultProfile{}, inputError{errors.New("--fault-profile and --fault-profile-yaml are mutually exclusive")}
+	case inlineYAML != "":
+		data, derr := decodeInlineOrBase64("--fault-profile-yaml/"+envFaultProfileYAML, inlineYAML)
+		if derr != nil {
+			return fault.FaultProfile{}, inputError{derr}
+		}
+		if faultProf, err = fault.ParseProfileRaw(data); err != nil {
+			return fault.FaultProfile{}, inputError{fmt.Errorf("--fault-profile-yaml: %w", err)}
+		}
+	default:
+		if faultProf, err = fault.LoadProfile(profilePath); err != nil {
+			return fault.FaultProfile{}, fmt.Errorf("load fault faultProf: %w", err)
+		}
+	}
+	if splitWrites != "" {
+		if _, _, serr := fault.ParseSplitWrites("split_writes", splitWrites); serr != nil {
+			return fault.FaultProfile{}, inputError{serr}
+		}
+		faultProf.SplitWrites = splitWrites
 	}
 
 	// Override YAML with any CLI flags that were explicitly set.
@@ -409,7 +462,29 @@ func loadFaultProfile(
 
 	// ParseDurations is called here (after overrides) not in LoadProfile.
 	// This is the single call that resolves all duration strings to time.Duration.
-	return faultProf, faultProf.ParseDurations() //nolint:wrapcheck // pkg/fault error is self-describing; wrapping adds no context
+	if err := faultProf.ParseDurations(); err != nil {
+		return fault.FaultProfile{}, newInputErr(inlineYAML != "", err)
+	}
+	if err := faultProf.Validate(); err != nil {
+		return fault.FaultProfile{}, newInputErr(inlineYAML != "", err)
+	}
+	return faultProf, nil
+}
+
+// inputError marks a fault-loading error caused by an input added after v1.4
+// (inline fault YAML, split writes). run exits 2 for these; every other
+// fault-loading error keeps the v1.4 behaviour (logged, exit 1).
+type inputError struct{ err error }
+
+func (e inputError) Error() string { return e.err.Error() }
+func (e inputError) Unwrap() error { return e.err }
+
+// newInputErr wraps err as an inputError when the profile came from a new input.
+func newInputErr(fromNewInput bool, err error) error {
+	if fromNewInput {
+		return inputError{err}
+	}
+	return err
 }
 
 func main() {
@@ -437,19 +512,19 @@ func loadEnvDefaults() (envDefaults, error) {
 	if e.idle, err = envDuration(envIdleTimeout, def.IdleTimeout); err != nil {
 		return e, err
 	}
-	if e.grace, err = envDuration(envDeleteGrace, 0); err != nil {
+	if e.grace, err = envDurationNone(envDeleteGrace, 0); err != nil {
 		return e, err
 	}
 	if e.rgp, err = envBool(envRGP, false); err != nil {
 		return e, err
 	}
-	if e.rgpRed, err = envDuration(envRGPRedemption, eppsim.DefaultRGPRedemption); err != nil {
+	if e.rgpRed, err = envDurationNone(envRGPRedemption, eppsim.DefaultRGPRedemption); err != nil {
 		return e, err
 	}
-	if e.rgpPD, err = envDuration(envRGPPendingDelete, eppsim.DefaultRGPPendingDelete); err != nil {
+	if e.rgpPD, err = envDurationNone(envRGPPendingDelete, eppsim.DefaultRGPPendingDelete); err != nil {
 		return e, err
 	}
-	if e.rgpPR, err = envDuration(envRGPPendingRestore, eppsim.DefaultRGPPendingRestore); err != nil {
+	if e.rgpPR, err = envDurationNone(envRGPPendingRestore, eppsim.DefaultRGPPendingRestore); err != nil {
 		return e, err
 	}
 	if e.life, err = loadLifecycleEnv(); err != nil {
@@ -492,6 +567,9 @@ func loadEnvDefaults() (envDefaults, error) {
 type options struct {
 	addr              *string
 	faultProfile      *string
+	faultProfileYAML  *string
+	seedYAML          *string
+	splitWrites       *string
 	connectDelay      *string
 	loginMode         *string
 	loginFailCount    *int
@@ -519,6 +597,7 @@ type options struct {
 	rgpPendingDelete  *time.Duration
 	rgpPendingRestore *time.Duration
 	life              lifecycleFlags
+	xsd               xsdOpts
 	clockMode         *string
 	transferWindow    *time.Duration
 	pollPiggyback     *bool
@@ -526,6 +605,9 @@ type options struct {
 	adminAddr         *string
 	adminToken        *string
 	san               *string
+	tlsCert           *string
+	tlsKey            *string
+	caFile            *string
 	regProfile        *string
 	profileFile       *string
 	fixturesPath      *string
@@ -544,12 +626,14 @@ type options struct {
 func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
 	addr := fs.String("addr", defaultListenAddr(envAddr, fallbackAddr), "TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700")
 	faultProfile := fs.String("fault-profile", "", "path to YAML fault profile for fault injection (flags override YAML values); not the registry --profile")
+	faultProfileYAML := fs.String("fault-profile-yaml", envString(envFaultProfileYAML, ""), "inline fault profile YAML or base64; mutually exclusive with -fault-profile; default from $EPP_MOCK_FAULT_PROFILE_YAML")
+	splitWrites := fs.String("split-writes", envString(envSplitWrites, ""), "write each response in chunks: <bytes>[,<delay>], e.g. 5,10ms; default from $EPP_MOCK_SPLIT_WRITES")
 	connectDelay := fs.String("connect-delay", "", "sleep before TLS greeting (e.g. 2s, 500ms) [D-05]")
 	loginMode := fs.String("login-mode", "", "login fault: always|flap|hang|disconnect [D-03]")
 	loginFailCount := fs.Int("login-fail-count", 0, "login failures before allow in flap mode [D-03]")
-	responseDelay := fs.String("response-delay", "", "global response delay (e.g. 100ms) [D-06]")
+	responseDelay := fs.String("response-delay", "", "global response delay: a duration (100ms) or a range (50ms-500ms, drawn per response; seeded by -rand-seed) [D-06]")
 	disconnectAfter := fs.Int("disconnect-after", 0, "close after N operations, 0=disabled [D-04]")
-	malformedFrame := fs.String("malformed-frame", "", "length_overflow|invalid_xml|garbage [D-07]")
+	malformedFrame := fs.String("malformed-frame", "", "length_overflow|length_huge|zero_length|short_header|truncate_close|invalid_xml|garbage [D-07]")
 	faultMismatch := fs.String("fault-mismatch", "", "op substring for mismatch response (e.g. domain:create) [D-08]")
 	maxFrame := fs.Int("max-frame", env.maxFrame, "maximum frame payload in bytes; larger frames are logged and the connection closed; default from $EPP_MOCK_MAX_FRAME, else 1048576")
 	idleTimeout := fs.Duration("idle-timeout", env.idle, "close a connection after this long without a complete frame; 0 disables; default from $EPP_MOCK_IDLE_TIMEOUT, else 5m")
@@ -571,13 +655,18 @@ func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
 	rgpPendingDelete := fs.Duration("rgp-pending-delete", env.rgpPD, "RGP pendingDelete length after the redemptionPeriod; default from $EPP_MOCK_RGP_PENDING_DELETE, else 120h (5 days)")
 	rgpPendingRestore := fs.Duration("rgp-pending-restore", env.rgpPR, "window for the restore report after a restore request; default from $EPP_MOCK_RGP_PENDING_RESTORE, else 168h (7 days)")
 	life := registerLifecycleFlags(fs, env.life)
+	xsd := registerXSDFlags(fs)
 	clockMode := fs.String("clock", envString(envClock, string(eppsim.ClockFrozen)), "frozen|running; running makes the virtual clock follow real time from --clock-start; default from $EPP_MOCK_CLOCK, else frozen")
 	transferWindow := fs.Duration("transfer-window", env.window, "auto-approve pending domain transfers after this long on the virtual clock; 0 disables; default from $EPP_MOCK_TRANSFER_WINDOW, else 15s")
 	pollPiggyback := fs.Bool("poll-piggyback", env.piggy, "add <msgQ count id/> to every logged-in response while the poll queue is non-empty; default from $EPP_MOCK_POLL_PIGGYBACK, else false")
 	seedPath := fs.String("seed", envString(envSeed, ""), "YAML seed file loaded into the registry at startup and restored by reset; default from $EPP_MOCK_SEED")
+	seedYAML := fs.String("seed-yaml", envString(envSeedYAML, ""), "inline seed YAML or base64 (same schema as -seed); mutually exclusive with -seed; default from $EPP_MOCK_SEED_YAML")
 	adminAddr := fs.String("admin-addr", envString(envAdminAddr, ""), "opt-in HTTP admin listener (host:port), e.g. 127.0.0.1:8700; unset = no listener; non-loopback needs --admin-token; default from $EPP_MOCK_ADMIN_ADDR")
 	adminToken := fs.String("admin-token", envString(envAdminToken, ""), "bearer token for the admin listener (prefer $EPP_MOCK_ADMIN_TOKEN: flags are visible in process lists)")
 	san := fs.String("san", envString(envSAN, ""), "comma-separated extra cert SANs (hostnames or IPs), e.g. a Docker Compose service name (default from $EPP_MOCK_SAN)")
+	tlsCert := fs.String("tls-cert", envString(envTLSCert, ""), "PEM server certificate file instead of a generated CA-signed one; needs -tls-key; default from $EPP_MOCK_TLS_CERT")
+	tlsKey := fs.String("tls-key", envString(envTLSKey, ""), "PEM private key file for -tls-cert; default from $EPP_MOCK_TLS_KEY")
+	caFile := fs.String("ca-file", envString(envCAFile, ""), "write the generated CA certificate PEM to this path (0644) so clients can verify the server; default from $EPP_MOCK_CA_FILE")
 	profileFile := fs.String("profile-file", envString(envProfileFile, ""), "path to a user registry profile YAML (data only; base: inherits a built-in profile); unverified; mutually exclusive with --profile; stateful only; default from $EPP_MOCK_PROFILE_FILE")
 	regProfile := fs.String("profile", envString(envProfile, "generic"), "registry profile: generic|nicat|internetx|eurid; named profiles are modelled on public registry documentation ("+profile.Provenance+") and need --mode=stateful; not the same as -fault-profile (fault injection); default from $EPP_MOCK_PROFILE, else generic")
 	fixturesPath := fs.String("fixtures", envString(envFixtures, ""), "YAML response fixture file layered ahead of the stateful core (fault -> fixture -> replay -> profile -> core); validate with 'mock-epp-server fixtures lint <file>'; default from $EPP_MOCK_FIXTURES")
@@ -594,6 +683,9 @@ func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
 	return &options{
 		addr:              addr,
 		faultProfile:      faultProfile,
+		faultProfileYAML:  faultProfileYAML,
+		seedYAML:          seedYAML,
+		splitWrites:       splitWrites,
 		connectDelay:      connectDelay,
 		loginMode:         loginMode,
 		loginFailCount:    loginFailCount,
@@ -621,6 +713,7 @@ func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
 		rgpPendingDelete:  rgpPendingDelete,
 		rgpPendingRestore: rgpPendingRestore,
 		life:              life,
+		xsd:               xsd,
 		clockMode:         clockMode,
 		transferWindow:    transferWindow,
 		pollPiggyback:     pollPiggyback,
@@ -628,6 +721,9 @@ func registerFlags(fs *flag.FlagSet, env envDefaults) *options {
 		adminAddr:         adminAddr,
 		adminToken:        adminToken,
 		san:               san,
+		tlsCert:           tlsCert,
+		tlsKey:            tlsKey,
+		caFile:            caFile,
 		regProfile:        regProfile,
 		profileFile:       profileFile,
 		fixturesPath:      fixturesPath,
@@ -651,6 +747,9 @@ func run(args []string) int {
 	if len(args) > 0 && args[0] == "recording" {
 		return runRecording(args[1:], os.Stdin, os.Stdout, os.Stderr) // Phase 16: before any flag/env parsing
 	}
+	if len(args) > 0 && args[0] == "healthcheck" {
+		return runHealthcheck(args[1:], os.Stdout, os.Stderr) // before wantsVersion/env parsing: unrelated env must not affect health
+	}
 	if wantsVersion(args) {
 		fmt.Println("mock-epp-server " + version)
 		return 0
@@ -663,6 +762,7 @@ func run(args []string) int {
 	fs := flag.NewFlagSet("mock-epp-server", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	o := registerFlags(fs, env)
+	args = rewriteNoneArgs(args)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -674,14 +774,14 @@ func run(args []string) int {
 	faultFlagsSet := false
 	for name := range given {
 		switch name {
-		case "connect-delay", "login-mode", "login-fail-count", "response-delay", "disconnect-after", "malformed-frame", "fault-mismatch":
+		case "connect-delay", "login-mode", "login-fail-count", "response-delay", "disconnect-after", "malformed-frame", "fault-mismatch", "split-writes", "fault-profile-yaml":
 			faultFlagsSet = true
 		}
 	}
 	pf := proxyFlags{
 		Upstream: *o.upstream, Cert: *o.upstreamCert, Key: *o.upstreamKey, CA: *o.upstreamCA, Record: *o.recordPath, Addr: *o.addr,
 		AllowNonLoopback: *o.allowNonLoopback, Fixtures: *o.fixturesPath, Replay: *o.replayPath, Seed: *o.seedPath, Profile: *o.regProfile, ProfileFile: *o.profileFile,
-		FaultProfile: *o.faultProfile, AdminAddr: *o.adminAddr, Mode: *o.mode, ReplayStrict: *o.replayStrict, FaultFlagsSet: faultFlagsSet,
+		FaultProfile: *o.faultProfile, FaultProfileYAML: *o.faultProfileYAML, SeedYAML: *o.seedYAML, SplitWrites: *o.splitWrites, AdminAddr: *o.adminAddr, Mode: *o.mode, ReplayStrict: *o.replayStrict, FaultFlagsSet: faultFlagsSet,
 		SimFlagsSet: simFlagsSet(given),
 	}
 	if given["mode"] && *o.mode == string(eppsim.ModeStateful) {
@@ -777,6 +877,16 @@ func run(args []string) int {
 		fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
 		return 2 // D-08: startup error, usage-class exit code
 	}
+	if *o.life.lifecycleDefaults {
+		regName := *o.regProfile
+		if userProf != nil {
+			regName = ""
+		}
+		if err := eppsim.CheckLifecycleDefaults(regName, userProf, m); err != nil {
+			fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
+			return 2
+		}
+	}
 	explicit := strings.TrimSpace(os.Getenv(envMode)) != ""
 	if given["mode"] {
 		explicit = true
@@ -807,7 +917,7 @@ func run(args []string) int {
 		log.Printf("mock-epp-server: invalid --transfer-window=%s: must be >= 0", *o.transferWindow)
 		return 1
 	}
-	if *o.deleteGrace < 0 {
+	if *o.deleteGrace < 0 && *o.deleteGrace != store.DurationNone {
 		log.Printf("mock-epp-server: invalid --delete-grace=%s: must be >= 0", *o.deleteGrace)
 		return 1
 	}
@@ -815,10 +925,31 @@ func run(args []string) int {
 		name string
 		d    time.Duration
 	}{{"rgp-redemption", *o.rgpRedemption}, {"rgp-pending-delete", *o.rgpPendingDelete}, {"rgp-pending-restore", *o.rgpPendingRestore}} {
-		if p.d <= 0 {
+		if p.d <= 0 && p.d != store.DurationNone {
 			log.Printf("mock-epp-server: invalid --%s=%s: must be > 0", p.name, p.d)
 			return 1
 		}
+	}
+	if _, err := store.ParsePendingActions(*o.life.pendingActions); err != nil {
+		log.Printf("mock-epp-server: invalid --pending-actions: %v", err)
+		return 2
+	}
+	if _, err := store.ParseRestoreMode(*o.life.restoreMode); err != nil {
+		log.Printf("mock-epp-server: invalid --restore-mode: %v", err)
+		return 2
+	}
+	if _, err := store.ParsePollFormat(*o.life.pollFormat); err != nil {
+		log.Printf("mock-epp-server: invalid --poll-format: %v", err)
+		return 2
+	}
+	if err := o.xsd.validate(); err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 2
+	}
+	xsdVal, err := o.xsd.loadExtra()
+	if err != nil {
+		log.Printf("mock-epp-server: %v", err)
+		return 2
 	}
 	// With a profile file the grace/rgp pairing is checked on the effective config by NewServer.
 	if err := o.life.validate(*o.rgp || userProf != nil); err != nil {
@@ -835,12 +966,39 @@ func run(args []string) int {
 		log.Printf("mock-epp-server: %v", err)
 		return 1
 	}
+	if *o.faultProfile != "" && *o.faultProfileYAML != "" {
+		fmt.Fprintln(os.Stderr, "mock-epp-server: --fault-profile and --fault-profile-yaml are mutually exclusive")
+		return 2
+	}
+	if *o.seedPath != "" && *o.seedYAML != "" {
+		fmt.Fprintln(os.Stderr, "mock-epp-server: --seed and --seed-yaml are mutually exclusive")
+		return 2
+	}
+	faultProf, err := loadFaultProfile(
+		given,
+		*o.faultProfile,
+		*o.connectDelay, *o.loginMode, *o.loginFailCount,
+		*o.responseDelay, *o.disconnectAfter,
+		*o.malformedFrame, *o.faultMismatch,
+		*o.faultProfileYAML, *o.splitWrites,
+	)
+	if err != nil {
+		var ie inputError
+		if errors.As(err, &ie) {
+			fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", err)
+			return 2
+		}
+		log.Printf("mock-epp-server: %v", err)
+		return 1
+	}
 	if m == eppsim.ModeStateless {
-		set := *o.stateScope != string(eppsim.ScopeGlobal) || *o.clockStart != "" || *o.randSeed != "" || *o.deleteGrace != 0 || *o.rgp ||
+		set := *o.stateScope != string(eppsim.ScopeGlobal) || *o.clockStart != "" || (*o.randSeed != "" && !faultProf.HasDelayRange()) || *o.deleteGrace != 0 || *o.rgp ||
 			*o.clockMode != string(eppsim.ClockFrozen) || *o.transferWindow != eppsim.DefaultTransferWindow || *o.pollPiggyback
 		for name := range given {
 			switch name {
-			case "state-scope", "clock-start", "rand-seed", "delete-grace", "clock", "transfer-window", "poll-piggyback",
+			case "rand-seed":
+				set = set || !faultProf.HasDelayRange()
+			case "state-scope", "clock-start", "delete-grace", "clock", "transfer-window", "poll-piggyback",
 				"rgp", "rgp-redemption", "rgp-pending-delete", "rgp-pending-restore", "max-ds-records":
 				set = true
 			default:
@@ -855,6 +1013,20 @@ func run(args []string) int {
 	}
 
 	var sd *simseed.Seed
+	if *o.seedYAML != "" {
+		if m == eppsim.ModeStateless {
+			log.Printf("mock-epp-server: warning: --seed-yaml is ignored in stateless mode")
+		} else {
+			data, derr := decodeInlineOrBase64("--seed-yaml/"+envSeedYAML, *o.seedYAML)
+			if derr == nil {
+				sd, derr = simseed.Parse("inline seed", data)
+			}
+			if derr != nil {
+				fmt.Fprintf(os.Stderr, "mock-epp-server: %v\n", derr)
+				return 2
+			}
+		}
+	}
 	if *o.seedPath != "" {
 		if m == eppsim.ModeStateless {
 			log.Printf("mock-epp-server: warning: --seed is ignored in stateless mode")
@@ -881,22 +1053,42 @@ func run(args []string) int {
 		return 1
 	}
 
-	faultProf, err := loadFaultProfile(
-		given,
-		*o.faultProfile,
-		*o.connectDelay, *o.loginMode, *o.loginFailCount,
-		*o.responseDelay, *o.disconnectAfter,
-		*o.malformedFrame, *o.faultMismatch,
-	)
-	if err != nil {
-		log.Printf("mock-epp-server: %v", err)
-		return 1
+	if (*o.tlsCert == "") != (*o.tlsKey == "") {
+		log.Printf("mock-epp-server: -tls-cert and -tls-key must be given together")
+		return 2
 	}
-
-	cert, err := genSelfSignedCert(splitSANs(*o.san))
-	if err != nil {
-		log.Printf("mock-epp-server: generate cert: %v", err)
-		return 1
+	var (
+		cert  tls.Certificate
+		caPEM []byte
+		// caFingerprint is logged after the v1.4 startup lines so their order is unchanged.
+		caFingerprint string
+	)
+	if *o.tlsCert != "" {
+		cert, err = loadFixedCert(*o.tlsCert, *o.tlsKey)
+		if err != nil {
+			log.Printf("mock-epp-server: %v", err)
+			return 1
+		}
+		if *o.san != "" {
+			log.Printf("mock-epp-server: warning: --san is ignored with --tls-cert")
+		}
+		if *o.caFile != "" {
+			log.Printf("mock-epp-server: warning: --ca-file is ignored with --tls-cert (no generated CA, nothing written)")
+		}
+	} else {
+		cert, caPEM, err = generateCAAndLeaf(splitSANs(*o.san))
+		if err != nil {
+			log.Printf("mock-epp-server: generate cert: %v", err)
+			return 1
+		}
+		sum := sha256.Sum256(caPEMDER(caPEM))
+		caFingerprint = fmt.Sprintf("%x", sum)
+		if *o.caFile != "" {
+			if werr := os.WriteFile(*o.caFile, caPEM, 0o644); werr != nil { //nolint:gosec // CA certificate is public
+				log.Printf("mock-epp-server: write -ca-file: %v", werr)
+				return 1
+			}
+		}
 	}
 
 	tlsCfg := &tls.Config{
@@ -945,13 +1137,24 @@ func run(args []string) int {
 		ClockMode: cm, TransferWindow: *o.transferWindow, PollPiggyback: *o.pollPiggyback, Seed: sd, Fixtures: fx,
 		Replay: rec, ReplaySource: *o.replayPath, ReplayStrict: *o.replayStrict, Record: rw}
 	o.life.apply(&cfg)
+	o.xsd.apply(&cfg)
+	cfg.XSDValidator = xsdVal
 	if userProf != nil {
 		cfg.RegistryProfile = ""
 		cfg.UserProfile = userProf
 		cfg.Explicit = explicitSettings(given)
 	}
+	if *o.life.lifecycleDefaults {
+		cfg.Explicit = explicitSettings(given)
+		cfg.ExplicitSource = explicitSources(given)
+	}
 	srv, err := eppsim.NewServer(cfg)
 	if err != nil {
+		if errors.Is(err, eppsim.ErrQuarantineConflict) {
+			discardRecorder(*o.recordPath, finishRec)
+			log.Printf("mock-epp-server: %v", err)
+			return 2 // new input: a usage-class startup error
+		}
 		if userProf != nil && errors.Is(err, eppsim.ErrGraceNeedsRGP) {
 			return fail("mock-epp-server: %s: %v", *o.profileFile, err)
 		}
@@ -961,6 +1164,11 @@ func run(args []string) int {
 	defer stop()
 
 	log.Printf("mock-epp-server listening on %s (TLS, no client auth)", *o.addr)
+	unannounce, err := healthprobe.Announce("epp", ln.Addr().String())
+	if err != nil {
+		log.Printf("mock-epp-server: warning: %v; healthcheck falls back to $EPP_MOCK_ADDR", err)
+	}
+	defer unannounce()
 	log.Printf("mock-epp-server: %s", modeBanner(m, explicit))
 	log.Printf("mock-epp-server: version=%s", version)
 	if userProf != nil {
@@ -1000,10 +1208,37 @@ func run(args []string) int {
 	if *o.deleteGrace != 0 {
 		graceSrc = "pendingDelete, purged on the virtual clock"
 	}
-	log.Printf("mock-epp-server: delete-grace=%s (%s)", *o.deleteGrace, graceSrc)
-	log.Printf("mock-epp-server: rgp=%t (redemption=%s pending-delete=%s pending-restore=%s)", *o.rgp, *o.rgpRedemption, *o.rgpPendingDelete, *o.rgpPendingRestore)
-	log.Printf("mock-epp-server: grace=%t (add=%s renew=%s autorenew=%s transfer=%s) exdate-mode=%q transfer-lock=%s contact-transfer=%t poll-events=%q",
-		*o.life.grace, *o.life.addGrace, *o.life.renewGrace, *o.life.autoRenewGrace, *o.life.transferGrace, *o.life.exdateMode, *o.life.transferLock, *o.life.contactTransfer, *o.life.pollEvents)
+	log.Printf("mock-epp-server: delete-grace=%s (%s)", store.FormatDuration(*o.deleteGrace), graceSrc)
+	log.Printf("mock-epp-server: rgp=%t (redemption=%s pending-delete=%s pending-restore=%s)", *o.rgp, store.FormatDuration(*o.rgpRedemption), store.FormatDuration(*o.rgpPendingDelete), store.FormatDuration(*o.rgpPendingRestore))
+	log.Printf("mock-epp-server: grace=%t (add=%s renew=%s autorenew=%s transfer=%s) exdate-mode=%q transfer-lock=%s contact-transfer=%t poll-events=%q host-attr=%t restore-mode=%q poll-format=%q",
+		*o.life.grace, store.FormatDuration(*o.life.addGrace), store.FormatDuration(*o.life.renewGrace), store.FormatDuration(*o.life.autoRenewGrace), store.FormatDuration(*o.life.transferGrace), *o.life.exdateMode, store.FormatDuration(*o.life.transferLock), *o.life.contactTransfer, *o.life.pollEvents, *o.life.hostAttr, restoreModeLabel(*o.life.restoreMode), pollFormatLabel(*o.life.pollFormat))
+	for _, ls := range srv.LifecycleSources() {
+		log.Printf("mock-epp-server: lifecycle: %s=%s (%s)", ls.Setting, ls.Value, ls.Source)
+	}
+	if iv := *o.life.contactCleanupInterval; iv != 0 {
+		src := "flag"
+		if !given["contact-cleanup-interval"] {
+			src = "env"
+		}
+		log.Printf("mock-epp-server: contact-cleanup-interval=%s (%s)", store.FormatDuration(iv), src)
+	}
+	if q := *o.life.quarantine; q != 0 {
+		src := "flag"
+		if !given["quarantine"] {
+			src = "env"
+		}
+		log.Printf("mock-epp-server: quarantine=%s (%s)", store.FormatDuration(q), src)
+	}
+	if pa := *o.life.pendingActions; pa != "" {
+		src := "flag"
+		if !given["pending-actions"] {
+			src = "env"
+		}
+		log.Printf("mock-epp-server: pending-actions=%q (%s)", pa, src)
+	}
+	if *o.life.pollEventPanData {
+		log.Printf("mock-epp-server: poll-event-pandata=true (domain:panData on registry event messages)")
+	}
 	log.Printf("mock-epp-server: max-ds-records=%d", *o.maxDSRecords)
 	windowSrc := "pending transfers auto-approve on the virtual clock"
 	if *o.transferWindow == 0 {
@@ -1011,6 +1246,18 @@ func run(args []string) int {
 	}
 	log.Printf("mock-epp-server: transfer-window=%s (%s)", *o.transferWindow, windowSrc)
 	log.Printf("mock-epp-server: poll-piggyback=%t", *o.pollPiggyback)
+	if *o.xsd.validateResponses {
+		log.Printf("mock-epp-server: validate-responses=true (%s) include-replay=%t (%s)", xsdSource(given, "validate-responses", envValidateResponses), *o.xsd.includeReplay, xsdSource(given, "validate-responses-include-replay", envValidateResponsesPlay))
+	}
+	if m, err := eppsim.ParseValidateMode(*o.xsd.validateRequests); err == nil && m != eppsim.ValidateOff {
+		log.Printf("mock-epp-server: validate-requests=%s (%s)", m, xsdSource(given, "validate-requests", envValidateRequests))
+	}
+	if dir := *o.xsd.xsdDir; dir != "" {
+		log.Printf("mock-epp-server: xsd-dir=%s (%s) namespaces=%d", dir, xsdSource(given, "xsd-dir", envXSDDir), len(xsdVal.Namespaces()))
+		if !*o.xsd.validateResponses && *o.xsd.validateRequests != "warn" && *o.xsd.validateRequests != "reject" {
+			log.Printf("mock-epp-server: xsd-dir has no effect without a validation option")
+		}
+	}
 	log.Printf("mock-epp-server: max frame payload %d bytes", *o.maxFrame)
 
 	idle := "disabled"
@@ -1022,7 +1269,11 @@ func run(args []string) int {
 		limits.MaxSessions, limits.MaxCheckNames, limits.MaxObjects, limits.MaxQueue)
 
 	if sd != nil {
-		log.Printf("mock-epp-server: seed=%s (%s)", *o.seedPath, sd.Counts())
+		src := *o.seedPath
+		if *o.seedYAML != "" {
+			src = "inline"
+		}
+		log.Printf("mock-epp-server: seed=%s (%s)", src, sd.Counts())
 	}
 	if fx != nil {
 		for _, l := range fixtureListing(*o.fixturesPath, fx, fxWarns) {
@@ -1038,8 +1289,11 @@ func run(args []string) int {
 	if rw != nil {
 		log.Printf("mock-epp-server: record=%s (self-tap, redact=%s)", *o.recordPath, *o.redactLevel)
 	}
+	if caFingerprint != "" {
+		log.Printf("mock-epp-server: ca fingerprint sha256=%s", caFingerprint)
+	}
 	if *o.adminAddr != "" {
-		adm := admin.Serve(admLn, srv, admin.Options{Token: *o.adminToken})
+		adm := admin.Serve(admLn, srv, admin.Options{Token: *o.adminToken, CAPEM: caPEM, MetricsHandler: promreg.NewHandler(srv.Snapshot)})
 		admLn = nil
 		tokenNote := "no token"
 		if *o.adminToken != "" {
@@ -1065,6 +1319,15 @@ func run(args []string) int {
 		log.Printf("mock-epp-server: %s", line)
 	}
 	return 0
+}
+
+// caPEMDER returns the DER bytes of the first PEM block (nil when absent).
+func caPEMDER(p []byte) []byte {
+	b, _ := pem.Decode(p)
+	if b == nil {
+		return nil
+	}
+	return b.Bytes
 }
 
 // splitSANs parses the -san flag value into a list of non-empty entries.
@@ -1126,4 +1389,20 @@ func genSelfSignedCert(extraSANs []string) (tls.Certificate, error) {
 		return tls.Certificate{}, fmt.Errorf("build tls.Certificate: %w", err)
 	}
 	return tlsCert, nil
+}
+
+// restoreModeLabel names the effective restore mode for the startup log; empty means the report default.
+func restoreModeLabel(s string) string {
+	if s == "" {
+		return string(store.RestoreModeReport)
+	}
+	return s
+}
+
+// pollFormatLabel names the effective poll format for the startup log; empty means the generic default.
+func pollFormatLabel(s string) string {
+	if s == "" {
+		return "generic"
+	}
+	return s
 }

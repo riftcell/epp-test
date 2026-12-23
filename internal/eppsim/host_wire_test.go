@@ -41,11 +41,11 @@ func TestHostGlueRules(t *testing.T) {
 
 	got := roundTrip(t, a, hostCreate("ns2.example.com", "G-1"))
 	assert.Contains(t, got, `code="2003"`)
-	assert.Contains(t, got, `<value>host:addr</value>`)
+	assert.Contains(t, got, `<epp:undef>host:addr</epp:undef>`)
 	assert.Contains(t, roundTrip(t, b, hostCreate("ns3.example.com", "G-2", "192.0.2.1")), `code="2201"`)
 	got = roundTrip(t, a, hostCreate("ns1.other.com", "G-3", "192.0.2.1"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>other.com</value>`)
+	assert.Contains(t, got, `<epp:undef>other.com</epp:undef>`)
 
 	assert.Contains(t, roundTrip(t, a, hostCreate("ns1.foo.net", "G-4")), `code="1000"`)
 	assert.Contains(t, roundTrip(t, a, hostCreate("ns2.foo.net", "G-5", "192.0.2.5")), `code="2306"`)
@@ -59,7 +59,7 @@ func TestHostGlueRules(t *testing.T) {
 	c := connAs(t, statefulAddr(t, cfg), "reg-a")
 	got = roundTrip(t, c, hostCreate("ns1.bar.net", "G-8", "192.0.2.1"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>bar.net</value>`)
+	assert.Contains(t, got, `<epp:undef>bar.net</epp:undef>`)
 }
 
 func TestHostNormalisation(t *testing.T) {

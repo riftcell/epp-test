@@ -1,0 +1,1 @@
+<epp:epp xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:command><epp:delete><domain:delete xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>example.com</domain:name></domain:delete></epp:delete><epp:clTRID>CLTRID-<N></epp:clTRID></epp:command></epp:epp>

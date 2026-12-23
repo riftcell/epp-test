@@ -1,0 +1,43 @@
+# TYPE epp_mock_build_info gauge
+# TYPE epp_mock_clock_seconds gauge
+# TYPE epp_mock_commands_total counter
+# TYPE epp_mock_connections_total counter
+# TYPE epp_mock_faults_total counter
+# TYPE epp_mock_logins_total counter
+# TYPE epp_mock_objects gauge
+# TYPE epp_mock_poll_queue_depth gauge
+# TYPE epp_mock_replay_total counter
+# TYPE epp_mock_sessions_active gauge
+epp_mock_build_info{version="<version>"}
+epp_mock_clock_seconds
+epp_mock_commands_total{code="1000",command="contact:create"}
+epp_mock_commands_total{code="1000",command="domain:check"}
+epp_mock_commands_total{code="1000",command="domain:create"}
+epp_mock_commands_total{code="1000",command="domain:info"}
+epp_mock_commands_total{code="1000",command="hello"}
+epp_mock_commands_total{code="1000",command="login"}
+epp_mock_commands_total{code="1300",command="poll"}
+epp_mock_commands_total{code="1500",command="logout"}
+epp_mock_commands_total{code="2000",command="other"}
+epp_mock_commands_total{code="2002",command="domain:check"}
+epp_mock_commands_total{code="2200",command="login"}
+epp_mock_commands_total{code="2303",command="domain:info"}
+epp_mock_connections_total
+epp_mock_faults_total{kind="command_disconnect"}
+epp_mock_faults_total{kind="connect_disconnect"}
+epp_mock_faults_total{kind="delay"}
+epp_mock_faults_total{kind="greeting_disconnect"}
+epp_mock_faults_total{kind="login_deny"}
+epp_mock_faults_total{kind="login_disconnect"}
+epp_mock_faults_total{kind="login_hang"}
+epp_mock_faults_total{kind="malformed_frame"}
+epp_mock_faults_total{kind="mismatch"}
+epp_mock_logins_total{result="failed"}
+epp_mock_logins_total{result="ok"}
+epp_mock_objects{type="contact"}
+epp_mock_objects{type="domain"}
+epp_mock_objects{type="host"}
+epp_mock_poll_queue_depth
+epp_mock_replay_total{result="hit"}
+epp_mock_replay_total{result="miss"}
+epp_mock_sessions_active

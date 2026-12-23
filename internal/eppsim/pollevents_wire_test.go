@@ -39,7 +39,7 @@ func TestPollEventPurgeWire(t *testing.T) {
 	got := roundTrip(t, c, eppCmd(`<poll op="req"/>`, "P1"))
 	assert.Contains(t, got, `code="1301"`)
 	assert.Contains(t, got, `<domain:name paResult="1">example.com</domain:name>`)
-	assert.Contains(t, got, `<domain:svTRID>MOCK-EVT-1</domain:svTRID>`)
+	assert.Contains(t, got, `<domain:paTRID><svTRID>MOCK-EVT-1</svTRID></domain:paTRID>`)
 	// 30d redemption + 5d pendingDelete after the delete at 2026-01-21T10:00:00Z
 	assert.Contains(t, got, `<domain:paDate>2026-02-25T10:00:00Z</domain:paDate>`)
 }

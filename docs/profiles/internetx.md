@@ -9,6 +9,8 @@ Select it with `--profile internetx` (or `EPP_MOCK_PROFILE=internetx`, or `WithP
 - The greeting advertises `urn:ietf:params:xml:ns:epp:fee-1.0` and `urn:org:domainrobot:ns:ext-1.0`.
 - `domain:check` carrying `fee:check` returns a `fee:chkData` answer (see "Fee check").
 - The domainrobot contact extension (`domainrobot:contact`) is accepted on contact create and update; its optional `strict` element must be an `xs:boolean` (`true`, `false`, `1`, `0`), otherwise the answer is 2005.
+- A transfer request may carry `domainrobot:domaintransfer` (nameservers, registrant, contacts, nsEntry), applied when the transfer completes, and a reject may carry a `nackReason` from 1 to 6 ([how-to-transfers.md](../how-to-transfers.md)).
+- Under `--lifecycle-defaults` inline nameservers (`domain:hostAttr`) are accepted; `--restore-mode=request` selects restore on request ([how-to-dnssec-and-rgp.md](../how-to-dnssec-and-rgp.md#prof-24-restore-on-request)).
 - Contact create needs a voice number, `cc` must be two upper-case letters and `email` must look like `local@domain.tld` (see "Contact rules").
 
 ## Fee check
@@ -76,7 +78,19 @@ The XSDs the profile tests validate against live in `third_party/internetx` (MIT
 
 ## Not modelled
 
-The registrar extension (ext_registrar.xsd), the other domainrobot contact fields, and real prices.
+The registrar extension (ext_registrar.xsd), the other domainrobot contact fields, the domainrobot poll message format for transfers (only the `nackReason` text suffix exists), and real prices.
+
+## Fixes in v1.5
+
+What each fix changes on the wire, whether it needs `--lifecycle-defaults`, the evidence rows and where to read more.
+
+| Fix | What changes on the wire | Needs --lifecycle-defaults | Ledger rows | Doc section and sample |
+|---|---|---|---|---|
+| PROF-23 | the `domainrobot:domaintransfer` payload (nameservers, registrant, contacts) is applied when a transfer completes, and `domainrobot:nackReason` (1 to 6) is validated and recorded on reject | no | `internetx.transfer.domaintransfer`, `internetx.transfer.nackreason` | [PROF-23](../how-to-transfers.md#prof-23-the-domaintransfer-payload), [`examples/admin/nicat_internetx_hostattr_test.go`](../../examples/admin/nicat_internetx_hostattr_test.go) (`TestInternetx_TransferExtensionApplied`) |
+| OBJ-09 | inline nameservers (`domain:hostAttr`) are accepted on domain create, update and info instead of answering 2102 (`--host-attr` is the explicit option) | yes | `internetx.hostattr.default` | [OBJ-09](../how-to-domains.md#obj-09-inline-nameservers-hostattr), [`examples/admin/nicat_internetx_hostattr_test.go`](../../examples/admin/nicat_internetx_hostattr_test.go) (`TestHostAttr_CreateInfoUpdate`, `TestHostAttr_LifecycleDefaults`) |
+| EVT-10 | transfer poll messages use `domainrobot:foa3Notify` and other messages a `domainrobot:job` extension once the poll format is `profile` (`--poll-format=profile` is the explicit option) | yes | `internetx.pollformat.job`, `internetx.pollformat.default` | [EVT-10](../how-to-polling.md#poll-formats), [`examples/admin/poll_format_test.go`](../../examples/admin/poll_format_test.go) (`TestPollFormat_InternetxTransferFoa3Notify`) |
+
+Options that are off by default and are not fixes: [`--restore-mode=request`](../how-to-dnssec-and-rgp.md#lifecycle-defaults-and-none), [`--host-attr`](../how-to-domains.md#obj-09-inline-nameservers-hostattr) and [`--poll-format`](../how-to-polling.md#poll-formats).
 
 ## Evidence ledger
 
@@ -97,4 +111,40 @@ Every rule below is generated from `internal/eppsim/profile/data/internetx/ledge
 | `internetx.contact.voice.required` | guess | A contact needs a voice number. Tightening beyond RFC 5733: the InterNetX XSD marks no contact field mandatory. | [ext_domainrobot.xsd (all contactType children minOccurs=0)](https://github.com/InterNetX/epp-schema-files) | 2026-12-11 |
 | `internetx.contact.cc.format` | guess | cc must be two upper-case letters (2306). Tightening beyond the XSD. | [ext_domainrobot.xsd (all contactType children minOccurs=0)](https://github.com/InterNetX/epp-schema-files) | 2026-12-11 |
 | `internetx.contact.email.format` | guess | email must look like local@domain.tld (2306). Tightening beyond the XSD. | [ext_domainrobot.xsd (all contactType children minOccurs=0)](https://github.com/InterNetX/epp-schema-files) | 2026-12-11 |
+| `internetx.lifecycle.add-grace` | guess | Mock addPeriod is 5 days under --lifecycle-defaults (gTLD-style as described by InterNetX); the InterNetX page does not state the add grace length. | [add grace length not published](https://snapshot.internetx.com/domain-renewals-this-is-to-do/) | 2026-12-22 |
+| `internetx.lifecycle.renew-grace` | guess | Mock renew grace is 5 days under --lifecycle-defaults (ICANN style); InterNetX publishes no renew grace length. | [renew grace not published](https://snapshot.internetx.com/domain-renewals-this-is-to-do/) | 2026-12-22 |
+| `internetx.lifecycle.autorenew-grace` | inferred | Mock autoRenewPeriod is 30 days under --lifecycle-defaults (gTLD-style as described by InterNetX: 30-day Auto-Renew Grace Period). 45 days is the ICANN maximum and the mock's built-in default without --lifecycle-defaults. | [Auto-Renew Grace Period](https://snapshot.internetx.com/domain-renewals-this-is-to-do/) | 2026-12-22 |
+| `internetx.lifecycle.transfer-grace` | guess | Mock transferPeriod is 5 days under --lifecycle-defaults (ICANN style). | [RFC 3915 section 2.1](https://www.rfc-editor.org/rfc/rfc3915#section-2.1) | 2026-12-22 |
+| `internetx.lifecycle.exdate-mode` | inferred | At exDate the domain auto-renews under --lifecycle-defaults (gTLD-style as described by InterNetX). | [Auto-Renew Grace Period](https://snapshot.internetx.com/domain-renewals-this-is-to-do/) | 2026-12-22 |
+| `internetx.lifecycle.transfer-lock` | guess | Mock applies a 60 day lock after create or transfer under --lifecycle-defaults; ICANN inter-registrar policy, TLD-dependent, not found in InterNetX documentation. | [Section II.C.2, 60 days after initial registration or transfer](https://www.icann.org/resources/pages/transfer-policy-2016-06-01-en) | 2026-12-22 |
+| `internetx.lifecycle.transfer-window` | guess | Mock auto-approves a pending transfer after 5 days under --lifecycle-defaults (gTLD auto-ack); not found in InterNetX documentation. | [Transfer policy, auto-ack of pending transfers](https://www.icann.org/resources/pages/transfer-policy-2016-06-01-en) | 2026-12-22 |
+| `internetx.lifecycle.rgp` | inferred | Mock redemptionPeriod 30 days and pendingDelete 5 days under --lifecycle-defaults (gTLD-style as described by InterNetX; matches RFC 3915 and the ICANN model). | [Redemption Grace Period, Pending Delete Phase](https://snapshot.internetx.com/domain-renewals-this-is-to-do/) | 2026-12-22 |
+| `internetx.hostattr.default` | guess | Under --lifecycle-defaults the mock accepts inline nameservers (hostAttr) for InterNetX; no registry source found for which nameserver form InterNetX supports. RFC 5731 section 1.1 says a server should use one nameserver form consistently; the mock deliberately accepts both hostObj and hostAttr (never mixed on one domain) so clients can exercise either. Fix: OBJ-09. | [RFC 5731 domain:ns, no registry source found](https://www.rfc-editor.org/rfc/rfc5731#section-1.1) | 2026-12-22 |
+| `internetx.restore.mode` | guess | The built-in restore mode stays report (two-step request then report); which restore mode InterNetX supports is not documented in any source found. RFC 3915 allows both request-only and two-step restore; --restore-mode=request selects the former. | [RFC 3915 restore, no registry source found](https://www.rfc-editor.org/rfc/rfc5731#section-1.1) | 2026-12-22 |
+| `internetx.transfer.domaintransfer` | guess | A transfer request may carry domainrobot:domaintransfer (ns, registrant, contact, nsEntry; shape per the vendored XSD domainTransferType). Structure errors get 2001, value syntax errors 2005; referenced objects are not looked up at request time. When the transfer completes (auto-approve, immediate, explicit approve, pending-action approve) ns replaces the nameservers and registrant and contact replace the old ones for the gaining registrar; what InterNetX really does with the payload is not documented, so apply semantics are a guess. Any part that cannot be applied (missing or foreign object, bad nameserver count) is skipped and the transfer still completes. A hostAttr-form ns is skipped when the hostAttr option is off. nsEntry is stored and shown in /state only, with no effect on the domain. Fix: PROF-23. | [ext_domainrobot.xsd domainTransferType (commit eca5525)](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.transfer.nackreason` | guess | A transfer reject may carry domainrobot:domain/nackReason, an unsignedShort restricted to 1..6 in the XSD (other values get 2005, absent is fine); the meaning of the six values is not documented. The mock records the value and appends it as ' (nackReason N)' to the default reject poll text. The domainrobot poll message format itself is not modelled here. Fix: PROF-23. | [ext_domainrobot.xsd domainType/nackReason (commit eca5525)](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.verification.notify` | inferred | Verification case poll messages carry domainrobot:caseVerificationNotify with the domain name, deletionDate and deactivationDate and a fixed providerName. The shape comes from the XSD; when the registry sends it is not documented. Envelope values are fixed profile data. | [src/main/resources/xsd/ext_domainrobot.xsd caseVerificationNotifyType / verificationType](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.poll.verification` | guess | Wording of the verification case open, hold, close and delete poll messages. | [no message text published](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.transfer.foa3` | guess | With poll format profile, a transfer request message carries domainrobot:foa3Notify (domain, providerName, transferStart, gainingRegistrar). The XSD defines the element; no source says when InterNetX sends it, so it is attached to transfer-request messages only. | [ext_domainrobot.xsd foa3NotifyType](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.pollformat.job` | guess | With poll format profile, other mapped classes keep their RFC resData and gain a domainrobot:job extension with a generated svTRID only; the XSD's jobID, jobType, jobAction, jobObject and the miscData trigger values have no source and are omitted. Fix: EVT-10. | [ext_domainrobot.xsd jobType](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
+| `internetx.pollformat.default` | guess | --lifecycle-defaults turns the profile poll format on for internetx; no InterNetX source states which messages carry the extension. Fix: EVT-10. | [ext_domainrobot.xsd](https://github.com/InterNetX/epp-schema-files) | 2026-12-22 |
 <!-- ledger:end -->
+
+## Lifecycle defaults (--lifecycle-defaults)
+
+With `--lifecycle-defaults` (or `WithLifecycleDefaults()`) the server applies this set. Without it nothing changes. Precedence and `none` are described in [how-to-dnssec-and-rgp.md](../how-to-dnssec-and-rgp.md#lifecycle-defaults-and-none).
+
+| Setting | Value | Ledger rule | Confidence |
+|---|---|---|---|
+| grace | on | `internetx.lifecycle.add-grace` | guess |
+| add grace | 5d | `internetx.lifecycle.add-grace` | guess |
+| renew grace | 5d | `internetx.lifecycle.renew-grace` | guess |
+| autorenew grace | 30d | `internetx.lifecycle.autorenew-grace` | inferred |
+| transfer grace | 5d | `internetx.lifecycle.transfer-grace` | guess |
+| exdate mode | autorenew | `internetx.lifecycle.exdate-mode` | inferred |
+| transfer lock | 60d | `internetx.lifecycle.transfer-lock` | guess |
+| transfer window | 5d | `internetx.lifecycle.transfer-window` | guess |
+| RGP | on; redemption 30d, pendingDelete 5d | `internetx.lifecycle.rgp` | inferred |
+| host attr | on | `internetx.hostattr.default` | guess |
+
+This set is gTLD-style as described by InterNetX, not InterNetX policy; the renew grace, transfer grace, 60 day lock and transfer window are guesses, and the InterNetX page gives no add grace length.

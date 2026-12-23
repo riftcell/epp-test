@@ -50,3 +50,35 @@ func ExampleNewSimServer() {
 	// 2027
 	// 2026
 }
+
+// ExampleState_Domain reads a seeded domain back through the typed lookup on the exported State.
+// In a real test function pass *testing.T instead of exampleStub.
+func ExampleState_Domain() {
+	tb := &exampleStub{}
+	defer tb.runCleanup()
+
+	sim := epp.NewSimServer(tb, epp.WithSeedYAML([]byte(exampleDomainSeed)))
+	st, _ := sim.State("")
+	d, ok := st.Domain("a.example")
+	fmt.Println(ok, d.ClID)
+	// Output: true reg-a
+}
+
+const exampleDomainSeed = `
+contacts:
+  - id: con1
+    clID: reg-a
+    authInfo: s3cretAuth
+    postalInfo:
+      - type: int
+        name: Max
+        addr:
+          city: Berlin
+          cc: DE
+    email: max@example.com
+domains:
+  - name: a.example
+    clID: reg-a
+    registrant: con1
+    authInfo: s3cretAuth
+`

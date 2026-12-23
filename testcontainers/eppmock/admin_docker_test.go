@@ -11,6 +11,7 @@ import (
 
 	"github.com/testcontainers/testcontainers-go"
 
+	"github.com/riftcell/epp-test/pkg/fault"
 	"github.com/riftcell/epp-test/testcontainers/eppmock"
 )
 
@@ -66,5 +67,32 @@ func TestAdminHelpersDocker(t *testing.T) {
 	}
 	if _, err := plain.RegistryState(ctx, ""); !errors.Is(err, eppmock.ErrAdminDisabled) {
 		t.Fatalf("RegistryState without admin = %v; want ErrAdminDisabled", err)
+	}
+}
+
+func TestFaultAndCAHelpersDocker(t *testing.T) {
+	testcontainers.SkipIfProviderIsNotHealthy(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+
+	c, err := eppmock.RunEPP(ctx, eppmock.WithImage(testImage(t)), eppmock.WithMode(eppmock.ModeStateful), eppmock.WithAdmin())
+	if c != nil {
+		testcontainers.CleanupContainer(t, c)
+	}
+	if err != nil {
+		t.Fatalf("RunEPP: %v", err)
+	}
+	if err := c.SetFaults(ctx, fault.FaultProfile{ResponseDelay: "10ms"}); err != nil {
+		t.Fatalf("SetFaults: %v", err)
+	}
+	p, err := c.Faults(ctx)
+	if err != nil || p.ResponseDelay != "10ms" {
+		t.Fatalf("Faults = %+v, %v", p, err)
+	}
+	if err := c.ClearFaults(ctx); err != nil {
+		t.Fatalf("ClearFaults: %v", err)
+	}
+	if _, err := c.CAPool(ctx); err != nil {
+		t.Fatalf("CAPool: %v", err)
 	}
 }

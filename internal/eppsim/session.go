@@ -33,7 +33,24 @@ func (s *Server) offeredExtURIs() []string {
 	return out
 }
 
-func (s *Server) isOfferedExt(uri string) bool { return slices.Contains(s.offeredExtURIs(), uri) }
+func (s *Server) isOfferedExt(uri string) bool {
+	if slices.Contains(s.offeredExtURIs(), uri) {
+		return true
+	}
+	if s.prof == nil {
+		return false
+	}
+	_, ok := s.prof.ExtAliases()[uri]
+	return ok
+}
+
+// canonExt maps a declared extension URI to its canonical form for the profile; identity without aliases.
+func (s *Server) canonExt(uri string) string {
+	if s.prof == nil {
+		return uri
+	}
+	return s.prof.CanonicalExt(uri)
+}
 
 // statefulGreeting is the stateful-mode greeting: the base greeting plus svcExtension.
 func (s *Server) statefulGreeting() []byte {
@@ -57,8 +74,12 @@ type session struct {
 	clID    string // sponsoring registrar for later phases (CORE-03)
 	objURIs map[string]struct{}
 	extURIs map[string]struct{}
-	gen     uint64          // Server.gen at login; a mismatch means a Reset happened since
-	reg     *store.Registry // registry for object commands, resolved at login (D-11)
+	// extForm maps canonical extension URI -> the URI the client declared for it (alias or canonical).
+	extForm map[string]string
+	canon   func(string) string // alias canonicaliser; nil without aliases
+	gen     uint64              // Server.gen at login; a mismatch means a Reset happened since
+	reg     *store.Registry     // registry for object commands, resolved at login (D-11)
+	rec     *connRec            // connection record for session counters; nil when untracked
 
 	fxCounts *fixture.Counters // connection-scope fixture counters; allocated lazily
 }
@@ -81,6 +102,27 @@ func (s *session) login(l *command.Login) {
 	for _, u := range l.ExtURIs {
 		s.extURIs[u] = struct{}{}
 	}
+	s.extForm = nil
+	if s.canon != nil {
+		s.extForm = make(map[string]string, len(l.ExtURIs))
+		for _, u := range l.ExtURIs {
+			c := s.canon(u)
+			if prev, ok := s.extForm[c]; !ok || prev != c {
+				s.extForm[c] = u
+			}
+		}
+	}
+}
+
+// declaredForm returns the URI the client declared for the canonical extension URI, or "".
+func (s *session) declaredForm(canonical string) string {
+	if u, ok := s.extForm[canonical]; ok {
+		return u
+	}
+	if _, ok := s.extURIs[canonical]; ok {
+		return canonical
+	}
+	return ""
 }
 
 func (s *session) hasObjURI(uri string) bool {
@@ -89,8 +131,14 @@ func (s *session) hasObjURI(uri string) bool {
 }
 
 func (s *session) hasExtURI(uri string) bool {
-	_, ok := s.extURIs[uri]
-	return ok
+	if _, ok := s.extURIs[uri]; ok {
+		return true
+	}
+	if s.canon != nil {
+		_, ok := s.extForm[s.canon(uri)]
+		return ok
+	}
+	return false
 }
 
 func isOffered(objURI string) bool {

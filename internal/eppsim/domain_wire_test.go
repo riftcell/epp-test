@@ -37,7 +37,7 @@ func TestDomainLifecycleWire(t *testing.T) {
 
 	got := roundTrip(t, c, domInfo("nosuch.example", "", "", "I-2"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>nosuch.example</value>`)
+	assert.Contains(t, got, `<epp:undef>nosuch.example</epp:undef>`)
 
 	assert.Contains(t, roundTrip(t, c, domUpdate("example.com", `<domain:add><domain:ns><domain:hostObj>ns3.ext.net</domain:hostObj></domain:ns></domain:add>`, "U-1")), `code="1000"`)
 	got = roundTrip(t, c, domInfo("example.com", "", "", "I-3"))
@@ -57,7 +57,7 @@ func TestDomainLifecycleWire(t *testing.T) {
 
 	got = roundTrip(t, c, domUpdate("example.com", `<domain:add><domain:ns><domain:hostObj>ns1.ext.net</domain:hostObj></domain:ns></domain:add>`, "U-3"))
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>domain:ns</value>`)
+	assert.Contains(t, got, `<epp:undef>domain:ns</epp:undef>`)
 
 	got = roundTrip(t, c, domUpdate("example.com", `<domain:add><domain:ns><domain:hostObj>nohost.ext.net</domain:hostObj></domain:ns></domain:add>`, "U-4"))
 	assert.Contains(t, got, `code="2303"`)
@@ -96,7 +96,7 @@ func TestDomainStatusesWire(t *testing.T) {
 	require.Contains(t, roundTrip(t, c, domUpdate("example.com", add("clientUpdateProhibited"), "P-1")), `code="1000"`)
 	got := roundTrip(t, c, domUpdate("example.com", add("clientHold"), "P-2"))
 	assert.Contains(t, got, `code="2304"`)
-	assert.Contains(t, got, `<value>clientUpdateProhibited</value>`)
+	assert.Contains(t, got, `<epp:undef>clientUpdateProhibited</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, domUpdate("example.com", remst("clientUpdateProhibited")+add("clientHold"), "P-3")), `code="1000"`)
 
 	require.Contains(t, roundTrip(t, c, domUpdate("example.com", add("clientDeleteProhibited"), "P-4")), `code="1000"`)
@@ -112,7 +112,7 @@ func TestDomainServerStatusWire(t *testing.T) {
 	require.NoError(t, s.global.SetServerStatus("example.com", "serverUpdateProhibited"))
 	got := roundTrip(t, c, domUpdate("example.com", chg, "V-1"))
 	assert.Contains(t, got, `code="2304"`)
-	assert.Contains(t, got, `<value>serverUpdateProhibited</value>`)
+	assert.Contains(t, got, `<epp:undef>serverUpdateProhibited</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, domInfo("example.com", "", "", "V-2")), `<domain:status s="serverUpdateProhibited"/>`)
 
 	require.NoError(t, s.global.SetServerStatus("example.com", "serverDeleteProhibited"))
@@ -133,7 +133,7 @@ func TestDomainRenewWire(t *testing.T) {
 
 	got = roundTrip(t, c, domRenew("example.com", "2028-01-15", "9", "y", "R-4"))
 	assert.Contains(t, got, `code="2306"`)
-	assert.Contains(t, got, `<value>domain:period</value>`)
+	assert.Contains(t, got, `<epp:undef>domain:period</epp:undef>`)
 
 	got = roundTrip(t, c, domRenew("example.com", "2028-01-15", "8", "y", "R-5"))
 	assert.Contains(t, got, `code="1000"`)
@@ -170,7 +170,7 @@ func TestDomainHostsAttrWire(t *testing.T) {
 
 	got = roundTrip(t, c, domDelete("example.com", "H-6"))
 	assert.Contains(t, got, `code="2305"`)
-	assert.Contains(t, got, `<value>ns1.example.com</value>`)
+	assert.Contains(t, got, `<epp:undef>ns1.example.com</epp:undef>`)
 }
 
 func TestDomainHostRenameWire(t *testing.T) {
@@ -220,7 +220,7 @@ func TestDomainDeleteGraceWire(t *testing.T) {
 	} {
 		got = roundTrip(t, c, f)
 		assert.Contains(t, got, `code="2304"`, i)
-		assert.Contains(t, got, `<value>pendingDelete</value>`, i)
+		assert.Contains(t, got, `<epp:undef>pendingDelete</epp:undef>`, i)
 	}
 	assert.Contains(t, roundTrip(t, c, objCmd("contact", "delete", `<contact:id>regc1</contact:id>`, "G-7")), `code="2305"`)
 

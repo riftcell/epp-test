@@ -1,6 +1,6 @@
 package xml
 
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 
 // RGPStatement is one rgp:statement element.
 type RGPStatement struct {

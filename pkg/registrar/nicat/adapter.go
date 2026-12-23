@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/pkg/config"
 	"github.com/riftcell/epp-test/pkg/registrar"
@@ -69,7 +69,7 @@ func reportFrom(ext map[string]any) (VerificationReport, bool) {
 }
 
 // writeReport writes <verification:{wrapper}> containing one verification:report.
-// The namespace is set through Name.Space so nbio/xml emits the xmlns:verification declaration.
+// The namespace is set through Name.Space so internal/xmlns emits the xmlns:verification declaration.
 func writeReport(enc *nbioxml.Encoder, wrapper string, r VerificationReport) {
 	el := func(local, text string) {
 		st := nbioxml.StartElement{Name: nbioxml.Name{Local: "verification:" + local}}

@@ -1,0 +1,69 @@
+{
+  "clock": {
+    "start": "2026-01-15T10:00:00Z",
+    "now": "2026-01-15T10:00:00Z",
+    "mode": "frozen"
+  },
+  "contacts": [
+    {
+      "id": "con1",
+      "clID": "reg-a",
+      "crID": "reg-a",
+      "crDate": "2026-01-15T10:00:00Z",
+      "authInfo": "********",
+      "postalInfo": [
+        {
+          "type": "int",
+          "name": "Max Mustermann",
+          "addr": {
+            "city": "Berlin",
+            "cc": "DE"
+          }
+        }
+      ],
+      "email": "max@example.com"
+    }
+  ],
+  "domains": [
+    {
+      "name": "a.example",
+      "clID": "reg-a",
+      "crID": "reg-a",
+      "crDate": "2026-01-15T10:00:00Z",
+      "exDate": "2027-01-15T10:00:00Z",
+      "authInfo": "********",
+      "registrant": "con1"
+    },
+    {
+      "name": "b.example",
+      "clID": "reg-a",
+      "crID": "reg-a",
+      "crDate": "2026-01-15T10:00:00Z",
+      "exDate": "2027-01-15T10:00:00Z",
+      "authInfo": "********",
+      "statuses": [
+        "serverHold"
+      ],
+      "registrant": "con1"
+    }
+  ],
+  "messages": [
+    {
+      "id": "1",
+      "clID": "reg-a",
+      "qDate": "2026-01-15T10:00:00Z",
+      "msg": "seeded plain message"
+    },
+    {
+      "id": "2",
+      "clID": "reg-a",
+      "qDate": "2026-01-15T10:00:00Z",
+      "msg": "seeded panData message",
+      "panData": {
+        "name": "a.example",
+        "result": true,
+        "date": "2026-01-10T00:00:00Z"
+      }
+    }
+  ]
+}

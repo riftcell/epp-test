@@ -6,6 +6,13 @@ ext_uris:
   - {uri: "urn:ietf:params:xml:ns:nsgroup-1.1", rules: [eurid.greeting.exturis, eurid.namespace.form]}
   - {uri: "urn:ietf:params:xml:ns:homoglyph-1.0", rules: [eurid.greeting.exturis, eurid.namespace.form]}
   - {uri: "urn:ietf:params:xml:ns:dnsQuality-2.0", rules: [eurid.greeting.exturis, eurid.namespace.form]}
+ext_aliases:
+  - {alias: "http://www.eurid.eu/xml/epp/contact-ext-1.4", canonical: "urn:ietf:params:xml:ns:contact-ext-1.3", rules: [eurid.namespace.form]}
+  - {alias: "http://www.eurid.eu/xml/epp/contact-ext-1.3", canonical: "urn:ietf:params:xml:ns:contact-ext-1.3", rules: [eurid.namespace.form]}
+  - {alias: "http://www.eurid.eu/xml/epp/domain-ext-2.6", canonical: "urn:ietf:params:xml:ns:domain-ext-2.4", rules: [eurid.namespace.form]}
+  - {alias: "http://www.eurid.eu/xml/epp/domain-ext-2.4", canonical: "urn:ietf:params:xml:ns:domain-ext-2.4", rules: [eurid.namespace.form]}
+  - {alias: "http://www.eurid.eu/xml/epp/authInfo-1.1", canonical: "urn:ietf:params:xml:ns:authInfo-1.1", rules: [eurid.namespace.form]}
+scheduled_delete: true
 defaults:
   auth_info_ttl:
     value: 960h
@@ -14,3 +21,26 @@ contact:
   types:
     values: [registrant, billing, tech, onsite]
     rules: [eurid.contact.type]
+lifecycle_defaults:
+  poll_format:   {value: profile, rules: [eurid.pollformat.default]}
+  exdate_mode:   {value: expire, rules: [eurid.lifecycle.exdate-mode]}
+  transfer_lock: {value: none,   rules: [eurid.lifecycle.transfer-lock]}
+  auth_info_ttl: {value: 960h,   rules: [eurid.authinfo.ttl]}
+  quarantine:    {value: 960h,   rules: [eurid.lifecycle.quarantine, eurid.renew.restore]}
+  rules: [eurid.lifecycle.grace, eurid.hostattr.default]
+poll_messages:
+  quarantine_purge: {value: "Domain {name} was deleted at the end of its quarantine period.", rules: [eurid.poll.quarantine-purge]}
+  registry_lock: {value: "Domain {name} was placed under registry lock on {date}.", rules: [eurid.poll.registry-lock]}
+  registry_unlock: {value: "The registry lock on domain {name} was lifted on {date}.", rules: [eurid.poll.registry-unlock]}
+  suspend: {value: "Domain {name} was suspended on {date}.", rules: [eurid.poll.suspend]}
+  reinstate: {value: "Domain {name} was reinstated on {date}.", rules: [eurid.poll.reinstate]}
+  contact_cleanup: {value: "Contact {id} was removed by the registry cleanup on {date}.", rules: [eurid.poll.contact-cleanup]}
+poll_format:
+  mapped: [suspend, quarantine_purge, purge, domain_transfer]
+  unmapped: [expiry, autorenew, restore, status, contact_transfer, registry_lock, registry_unlock, reinstate, contact_cleanup, pending_action, verification_open, verification_hold, verification_close, verification_delete]
+  classes:
+    suspend: {context: LEGAL, action: SUSPENDED, code: "2110"}
+    quarantine_purge: {context: REGISTRATION, action: DELETED, code: "1000"}
+    purge: {context: REGISTRATION, action: DELETED, code: "1000"}
+    domain_transfer: {context: TRANSFER, action: TRANSFERRED, code: "1001"}
+  rules: [eurid.pollformat.polldata]

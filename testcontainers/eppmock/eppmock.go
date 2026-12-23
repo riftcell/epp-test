@@ -50,19 +50,50 @@ type options struct {
 	rgpPeriods       RGPPeriods
 	clock            ClockMode
 
-	grace           bool
-	gracePeriods    GracePeriods
-	exdateMode      ExdateMode
-	transferLock    time.Duration
-	transferLockSet bool
-	contactTransfer bool
-	pollEvents      []PollEvent
+	grace              bool
+	gracePeriods       GracePeriods
+	exdateMode         ExdateMode
+	transferLock       time.Duration
+	transferLockSet    bool
+	lifecycleDefaults  bool
+	contactTransfer    bool
+	hostAttr           bool
+	restoreMode        string
+	pollFormat         string
+	validateResponses  bool
+	validateReplayed   bool
+	validateRequests   string
+	xsdDirPath         string
+	pollEvents         []PollEvent
+	pollEventPanData   bool
+	pendingActions     []PendingAction
+	cleanupInterval    time.Duration
+	cleanupIntervalSet bool
+	quarantine         time.Duration
+	quarantineSet      bool
 
 	transferWindow, deleteGrace       time.Duration
 	transferWindowSet, deleteGraceSet bool
 
 	record bool
 	redact RedactLevel
+
+	faultYAML      string
+	faultYAMLSet   bool
+	seedYAML       string
+	seedYAMLSet    bool
+	splitBytes     int
+	splitDelay     time.Duration
+	splitSet       bool
+	malformedFrame string
+	tlsCertPath    string
+	tlsKeyPath     string
+
+	rriStateful    bool
+	rriPreset      string
+	rriPresetSet   bool
+	rriMismatch    string
+	rriMismatchSet bool
 
 	admin         bool
 	adminToken    string
@@ -118,6 +149,16 @@ type EPPContainer struct {
 // RRIContainer is a running RRI mock server container.
 type RRIContainer struct {
 	*testcontainers.DockerContainer
+	admin      bool
+	adminToken string
+
+	// image and imageLabel record the image reference and its version label at start, for call-time gates.
+	image      string
+	imageLabel string
+	labelKnown bool
+
+	// adminAddrOverride bypasses PortEndpoint (unit tests only).
+	adminAddrOverride string
 }
 
 func newOptions(opts []Option) *options {
@@ -174,19 +215,33 @@ func RunRRI(ctx context.Context, opts ...Option) (*RRIContainer, error) {
 	if name := o.rriUnsupported(); name != "" {
 		return nil, fmt.Errorf("%w: %s", ErrEPPOnly, name)
 	}
+	if err := o.validateRRI(); err != nil {
+		return nil, err
+	}
+	if err := o.resolveAdminTokenFrom(rriAdminTokenEnv); err != nil {
+		return nil, err
+	}
+	rriPorts := []string{RRIPort}
+	if o.admin {
+		rriPorts = append(rriPorts, AdminPort)
+	}
 
 	rriExtra := []testcontainers.ContainerCustomizer{
 		testcontainers.WithEntrypoint(rriEntrypoint),
 		testcontainers.WithCmd(o.args...),
 	}
-	if len(o.env) > 0 {
-		rriExtra = append(rriExtra, testcontainers.WithEnv(o.env))
+	if env := o.rriEnv(); len(env) > 0 {
+		rriExtra = append(rriExtra, testcontainers.WithEnv(env))
 	}
-	ctr, err := run(ctx, o, []string{RRIPort}, "mock-rri-server listening on", rriExtra...)
+	ctr, err := run(ctx, o, rriPorts, "mock-rri-server listening on", rriExtra...)
 	if err != nil {
 		return nil, fmt.Errorf("eppmock: run rri container: %w", err)
 	}
-	return &RRIContainer{DockerContainer: ctr}, nil
+	c := &RRIContainer{DockerContainer: ctr, admin: o.admin, adminToken: o.adminToken, image: o.image}
+	if info, ierr := ctr.Inspect(ctx); ierr == nil && info.Config != nil {
+		c.imageLabel, c.labelKnown = info.Config.Labels[VersionLabel], true
+	}
+	return c, nil
 }
 
 func run(ctx context.Context, o *options, ports []string, logLine string, extra ...testcontainers.ContainerCustomizer) (*testcontainers.DockerContainer, error) {

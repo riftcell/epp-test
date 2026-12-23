@@ -1,0 +1,22 @@
+Source: https://github.com/nbio/xml
+Commit: 9f64bb3b5a9eb80b64db23d4c28f2c17d137b9a7
+Commit date: 2026-03-02
+Pseudo-version: v0.0.0-20260302224236-9f64bb3b5a9e
+License: BSD-style (Go authors), see LICENSE
+Reviewed against Go: 1.26
+
+Patches applied:
+1. Depth cap: Decoder.stkDepth (parser element stack depth) checked against
+   maxUnmarshalDepth = 10000 in unmarshal, ported from Go 1.26 encoding/xml
+   read.go and xml.go; see depth_test.go. Upstream already had the
+   per-call depth parameter.
+
+Process for porting stdlib security fixes:
+1. When the Go minor in go.mod changes or a stdlib encoding/xml security
+   advisory appears, diff internal/xmlns/{xml,read,marshal,typeinfo}.go
+   against $(go env GOROOT)/src/encoding/xml/.
+2. Apply only security-relevant hunks, never behaviour changes to prefix
+   handling.
+3. Add a regression test.
+4. Record each in "Patches applied".
+5. Update "Reviewed against Go".

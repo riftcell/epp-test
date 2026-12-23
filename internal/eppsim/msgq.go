@@ -48,16 +48,26 @@ func domainTrnData(v store.TransferView) string {
 		`</domain:trnData>`
 }
 
-// domainPanData renders RFC 5731 §3.3 panData. paTRID carries only a synthetic svTRID derived from the msgID; the
-// store never sees client transaction IDs, so clTRID is omitted.
+// domainPanData renders RFC 5731 §3.3 panData. paTRID is an epp:trIDType, so its children are unprefixed and
+// inherit the EPP default namespace from <epp>. A PanView without TRIDs gets a synthetic svTRID derived from the
+// msgID and no clTRID.
 func domainPanData(p store.PanView, msgID string) string {
 	res := "0"
 	if p.Result {
 		res = "1"
 	}
+	sv := p.SvTRID
+	if sv == "" {
+		sv = "MOCK-EVT-" + msgID
+	}
+	tr := ""
+	if p.ClTRID != "" {
+		tr = "<clTRID>" + esc(p.ClTRID) + "</clTRID>"
+	}
+	tr += "<svTRID>" + esc(sv) + "</svTRID>"
 	return `<domain:panData xmlns:domain="` + command.NSDomain + `">` +
 		`<domain:name paResult="` + res + `">` + esc(p.Name) + `</domain:name>` +
-		`<domain:paTRID><domain:svTRID>MOCK-EVT-` + esc(msgID) + `</domain:svTRID></domain:paTRID>` +
+		`<domain:paTRID>` + tr + `</domain:paTRID>` +
 		`<domain:paDate>` + fmtDate(p.Date) + `</domain:paDate>` +
 		`</domain:panData>`
 }

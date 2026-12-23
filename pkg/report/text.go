@@ -28,6 +28,11 @@ func writeText(w io.Writer, results []runner.ScenarioResult) error {
 		}
 
 		for _, step := range r.Steps {
+			for _, warn := range step.Warnings {
+				if _, err := fmt.Fprintf(w, "  WARN step=%s warning=%s\n", step.Name, warn); err != nil {
+					return fmt.Errorf("report: write text warning: %w", err)
+				}
+			}
 			if !step.Passed {
 				if _, err := fmt.Fprintf(w, "  FAIL step=%s op=%s err=%s\n",
 					step.Name, step.Op, step.Err); err != nil {

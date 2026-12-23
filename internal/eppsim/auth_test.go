@@ -3,6 +3,7 @@
 package eppsim
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -150,4 +151,61 @@ func TestAuthStoreConcurrent(_ *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestAuthStoreSetAndResetOne(t *testing.T) {
+	a := newAuthStore(AuthConfig{Strict: true, Users: map[string]string{"u": "pw1", "v": "pw2"}})
+	a.set("u", "changed")
+	a.set("new", "pw3")
+	if !a.isStrict() || !a.check("u", "changed") || !a.check("new", "pw3") {
+		t.Fatal("set not applied")
+	}
+	a.resetOne("u")
+	a.resetOne("new")
+	if !a.check("u", "pw1") || a.check("new", "pw3") || !a.check("v", "pw2") {
+		t.Fatal("resetOne wrong")
+	}
+	if len(a.configured) != 2 {
+		t.Fatal("configured mutated")
+	}
+}
+
+func TestSetPasswordErrors(t *testing.T) {
+	s := New(strictAuthCfg())
+	if err := s.SetPassword("reg-a", ""); !errors.Is(err, ErrEmptyPassword) || errors.Is(err, ErrStrictAuthOff) {
+		t.Fatalf("empty pw: %v", err)
+	}
+	if err := s.SetPassword("", "x"); !errors.Is(err, ErrEmptyLoginID) {
+		t.Fatalf("empty id: %v", err)
+	}
+	if err := New(Config{}).SetPassword("a", "b"); !errors.Is(err, ErrStrictAuthOff) {
+		t.Fatalf("non-strict: %v", err)
+	}
+	cfg := strictAuthCfg()
+	cfg.Mode = ModeStateless
+	if err := New(cfg).SetPassword("a", "b"); !errors.Is(err, ErrStrictAuthOff) {
+		t.Fatalf("stateless: %v", err)
+	}
+}
+
+func TestSetPasswordKeepsOpenSessions(t *testing.T) {
+	s := New(strictAuthCfg())
+	addr := startServer(t, s)
+	c := dialServer(t, addr)
+	if got := roundTrip(t, c, domLogin("reg-a", "pw-for-test-a", "", "A-1")); !strings.Contains(got, `code="1000"`) {
+		t.Fatal(got)
+	}
+	if err := s.SetPassword("reg-a", "rotated-pw-x"); err != nil {
+		t.Fatal(err)
+	}
+	if got := roundTrip(t, c, domCheck("x.example", "A-2")); !strings.Contains(got, `code="1000"`) {
+		t.Fatal(got)
+	}
+	c2 := dialServer(t, addr)
+	if got := roundTrip(t, c2, domLogin("reg-a", "pw-for-test-a", "", "B-1")); !strings.Contains(got, `code="2200"`) {
+		t.Fatal(got)
+	}
+	if got := roundTrip(t, c2, domLogin("reg-a", "rotated-pw-x", "", "B-2")); !strings.Contains(got, `code="1000"`) {
+		t.Fatal(got)
+	}
 }

@@ -57,14 +57,23 @@ type LifecycleDefaults struct {
 	ExDateMode      *string
 	TransferLock    *time.Duration
 	ContactTransfer *bool
+	HostAttr        *bool
+	RestoreMode     *string
+	PollFormat      *string
 	RGP             *bool
 	DeleteGrace     *time.Duration
+	Quarantine      *time.Duration
+
+	// Set only by built-in lifecycle sets; user files do not use these.
+	TransferWindow    *time.Duration
+	AuthInfoTTL       *time.Duration
+	AuthInfoTTLReason string
 }
 
 // Defaults are the behaviour defaults of a profile.
 type Defaults struct {
 	Lifecycle     *LifecycleDefaults // user profiles only
-	PollTemplates map[string]string  // user profiles only
+	PollTemplates map[string]string  // built-in wording (eurid) merged under user-file wording
 
 	TransferImmediate bool          // complete authInfo transfer requests at once (nicat, D-14)
 	AuthInfoTTL       time.Duration // domain authInfo validity on the virtual clock; 0 = never expires (eurid, D-18)
@@ -166,6 +175,16 @@ func newProfile(name string, d Data, l Ledger, h Hooks) *Profile {
 	return p
 }
 
+// WithLogf returns a copy of p that logs through f (nil keeps the global log.Printf). The copy gets its own
+// guess-rule dedup state, so a Profile shared between Servers is never mutated.
+func (p *Profile) WithLogf(f func(format string, args ...any)) *Profile {
+	if f == nil {
+		f = log.Printf
+	}
+	return &Profile{name: p.name, data: p.data, ledger: p.ledger, byID: p.byID, hooks: p.hooks, user: p.user,
+		source: p.source, base: p.base, lifecycle: p.lifecycle, templates: p.templates, logf: f}
+}
+
 // Name returns the profile name.
 func (p *Profile) Name() string { return p.name }
 
@@ -199,16 +218,22 @@ func (p *Profile) Source() string { return p.source }
 
 // PollTemplates returns a copy of the poll message templates; nil when none.
 func (p *Profile) PollTemplates() map[string]string {
-	if len(p.templates) == 0 {
+	if len(p.templates) == 0 && len(p.data.PollMessages) == 0 {
 		return nil
 	}
-	return maps.Clone(p.templates)
+	out := make(map[string]string, len(p.data.PollMessages)+len(p.templates))
+	for k, m := range p.data.PollMessages {
+		out[k] = m.Value
+	}
+	maps.Copy(out, p.templates) // user-file wording wins over built-in wording
+	return out
 }
 
 // TemplatedClasses lists the poll template classes that have a template, sorted.
 func (p *Profile) TemplatedClasses() []string {
-	out := make([]string, 0, len(p.templates))
-	for k := range p.templates {
+	pt := p.PollTemplates()
+	out := make([]string, 0, len(pt))
+	for k := range pt {
 		out = append(out, k)
 	}
 	sort.Strings(out)
@@ -223,6 +248,36 @@ func (p *Profile) ExtURIs() []string {
 	out := make([]string, len(p.data.ExtURIs))
 	for i, e := range p.data.ExtURIs {
 		out[i] = e.URI
+	}
+	return out
+}
+
+// ExtAliases returns alias -> canonical namespace URIs; empty when the profile has none.
+func (p *Profile) ExtAliases() map[string]string {
+	out := make(map[string]string, len(p.data.ExtAliases))
+	for _, e := range p.data.ExtAliases {
+		out[e.Alias] = e.Canonical
+	}
+	return out
+}
+
+// CanonicalExt maps an alias to its canonical URI; any other input is returned unchanged.
+func (p *Profile) CanonicalExt(uri string) string {
+	for _, e := range p.data.ExtAliases {
+		if e.Alias == uri {
+			return e.Canonical
+		}
+	}
+	return uri
+}
+
+// ExtNamespaces returns canonical followed by every alias mapping to it, in data order.
+func (p *Profile) ExtNamespaces(canonical string) []string {
+	out := []string{canonical}
+	for _, e := range p.data.ExtAliases {
+		if e.Canonical == canonical {
+			out = append(out, e.Alias)
+		}
 	}
 	return out
 }
@@ -242,6 +297,53 @@ func (p *Profile) GuessRules() int {
 		}
 	}
 	return n
+}
+
+// SupportsScheduledDelete reports whether the profile handles domain-ext:delete schedule and cancel (eurid).
+func (p *Profile) SupportsScheduledDelete() bool { return p.data.ScheduledDelete }
+
+// ScheduledDeleteLocks reports whether a scheduled delete locks the domain (nic.at style).
+func (p *Profile) ScheduledDeleteLocks() bool {
+	return p.data.ScheduledDelete && p.data.ScheduledDeleteLocks != nil && p.data.ScheduledDeleteLocks.Value
+}
+
+// WithdrawRegistrar returns the pseudo-registrar clID withdrawn domains move to; "" when the profile has none.
+func (p *Profile) WithdrawRegistrar() string {
+	if p.data.Withdraw == nil {
+		return ""
+	}
+	return p.data.Withdraw.Registrar
+}
+
+// CaseDefaults returns the default verification case deadlines; the zero value when the profile has none.
+func (p *Profile) CaseDefaults() store.CaseDefaults {
+	v := p.data.Verification
+	if v == nil {
+		return store.CaseDefaults{}
+	}
+	d, _ := time.ParseDuration(v.Deactivate)      //nolint:errcheck // validated by parseData
+	h, _ := time.ParseDuration(v.DeleteAfterHold) //nolint:errcheck // validated by parseData
+	return store.CaseDefaults{Deactivate: d, DeleteAfterHold: h}
+}
+
+// CasePayload renders the profile payload of a verification case poll message; ok is false when the profile
+// has no own format.
+func (p *Profile) CasePayload(ev store.PollEventData) (store.PollPayload, bool) {
+	return p.hooks.CasePayload(p, ev)
+}
+
+// PollFormatter returns the profile's poll message formatter, or nil when the profile has no own poll format.
+func (p *Profile) PollFormatter() func(store.PollEventData) (store.PollPayload, bool) {
+	if p.data.PollFormat == nil {
+		return nil
+	}
+	return func(ev store.PollEventData) (store.PollPayload, bool) { return p.hooks.PollFormat(p, ev) }
+}
+
+// AllowEmptyContactAuthInfo reports whether contacts may have no authInfo (nic.at).
+func (p *Profile) AllowEmptyContactAuthInfo() bool {
+	c := p.data.Contact
+	return c != nil && c.AllowEmptyAuthInfo != nil && c.AllowEmptyAuthInfo.Value
 }
 
 // Defaults returns the behaviour defaults from the profile data.
@@ -266,8 +368,8 @@ func (p *Profile) Defaults() Defaults {
 	}
 	if p.user {
 		d.Lifecycle = p.lifecycle
-		d.PollTemplates = p.PollTemplates()
 	}
+	d.PollTemplates = p.PollTemplates()
 	return d
 }
 
@@ -320,6 +422,26 @@ func (p *Profile) PreContactCreate(env Env, frame []byte, in *store.ContactCreat
 // PreContactUpdate delegates to the profile hooks.
 func (p *Profile) PreContactUpdate(env Env, frame []byte, in *store.ContactUpdate) *result.Spec {
 	return p.hooks.PreContactUpdate(p, env, frame, in)
+}
+
+// PreDomainDelete delegates to the profile hooks.
+func (p *Profile) PreDomainDelete(env Env, frame []byte) (store.DeleteOptions, *result.Spec) {
+	return p.hooks.PreDomainDelete(p, env, frame)
+}
+
+// PreDomainTransfer delegates to the profile hooks.
+func (p *Profile) PreDomainTransfer(env Env, op string, frame []byte) (PreTransfer, *result.Spec) {
+	return p.hooks.PreDomainTransfer(p, env, op, frame)
+}
+
+// ProfileCommand delegates to the profile hooks: it reports whether the frame is a profile-specific command.
+func (p *Profile) ProfileCommand(env Env, frame []byte) (ProfileCmd, bool) {
+	return p.hooks.ProfileCommand(p, env, frame)
+}
+
+// DomainInfoExt delegates to the profile hooks.
+func (p *Profile) DomainInfoExt(env Env, v store.DomainView) string {
+	return p.hooks.DomainInfoExt(p, env, v)
 }
 
 // ContactInfoExt delegates to the profile hooks.

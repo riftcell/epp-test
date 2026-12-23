@@ -1,0 +1,1 @@
+<domain:renew xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>example.com</domain:name><domain:curExpDate>2026-01-15</domain:curExpDate><domain:period unit="y">1</domain:period></domain:renew>

@@ -21,6 +21,15 @@ type Snapshot struct {
 	Messages  []SnapMessage
 	// ContactTransfers lists pending contact transfers (requires contact transfer mode).
 	ContactTransfers []SnapContactTransfer
+	// Pending lists the pending actions awaiting approval. State visibility only: Load does not restore them.
+	Pending []SnapPending `json:",omitempty" yaml:",omitempty"`
+}
+
+// SnapPending describes one pending action.
+type SnapPending struct {
+	Domain, Kind, Requester string
+	ClTRID, SvTRID          string `json:",omitempty" yaml:",omitempty"`
+	At                      time.Time
 }
 
 // SnapContactTransfer describes one pending contact transfer.
@@ -42,6 +51,12 @@ type SnapContact struct {
 	TrDate               time.Time // last transfer completion; requires contact transfer mode
 }
 
+// SnapHostAttr is one inline nameserver of a domain.
+type SnapHostAttr struct {
+	Name  string
+	Addrs []string
+}
+
 // SnapDomain describes one domain.
 type SnapDomain struct {
 	Name, ClID, CrID, UpID         string
@@ -51,11 +66,27 @@ type SnapDomain struct {
 	Statuses                       []string // client*, server*, pendingDelete
 	Registrant                     string
 	Contacts                       []DomainContact
-	NS                             []string      // host names
-	DS                             []DSRecord    // secDNS dsData; syntax-checked, digest-length policy and the DS cap are not enforced (D-04)
-	MaxSigLife                     int           // 0 = unset; requires DS
-	Grace                          []GraceWindow // active grace windows; requires RGP and grace mode. nil + grace on = derived from crDate/trDate
-	RGP                            *RGPState     // RGP mode only; requires pendingDelete. Zero ResTime/PDStart = clock now. nil + pendingDelete + RGP on = redemptionPeriod
+	NS                             []string         // host names
+	NSAttr                         []SnapHostAttr   // inline nameservers; requires host attr mode, excludes NS
+	Withdrawn                      bool             // withdrawn to the pseudo-registrar (nic.at); requires ClID == the profile's pseudo-registrar
+	ZD                             *bool            // zd flag given with the withdraw; requires Withdrawn
+	DS                             []DSRecord       // secDNS dsData; syntax-checked, digest-length policy and the DS cap are not enforced (D-04)
+	MaxSigLife                     int              // 0 = unset; requires DS
+	RegistryLock                   bool             // registry lock marker; requires the three lock statuses in Statuses
+	LockAdded                      []string         // statuses the lock owns; nil with RegistryLock = all three
+	Suspended                      bool             // suspension marker; requires serverHold
+	HoldAdded                      bool             // suspend owns serverHold (false: it pre-existed)
+	Grace                          []GraceWindow    // active grace windows; requires RGP and grace mode. nil + grace on = derived from crDate/trDate
+	ScheduledDelete                time.Time        // EURid scheduled delete date; requires scheduled-delete mode, excludes pendingDelete
+	Quarantine                     *QuarantineState // quarantine mode only; requires pendingDelete, excludes RGP
+	Case                           *SnapCase        // open verification case; excludes pendingDelete, RGP and quarantine
+	RGP                            *RGPState        // RGP mode only; requires pendingDelete. Zero ResTime/PDStart = clock now. nil + pendingDelete + RGP on = redemptionPeriod
+}
+
+// SnapCase is an open verification case on a domain.
+type SnapCase struct {
+	Opened, Deactivate, Delete time.Time
+	Held, HoldAdded            bool
 }
 
 // SnapHost describes one host.
@@ -70,7 +101,19 @@ type SnapHost struct {
 type SnapTransfer struct {
 	Domain, ReID string
 	ReDate       time.Time
-	Months       int // 0 = 12
+	Months       int              // 0 = 12
+	Ext          *SnapTransferExt // vendor payload (internetx domaintransfer); nil when none
+	NackReason   int              // vendor reject reason recorded on the request; 0 = none
+}
+
+// SnapTransferExt is the vendor payload stored with a transfer request. Syntax is validated at Load; existence
+// and ownership are not (they are checked when the transfer completes).
+type SnapTransferExt struct {
+	NS         []string
+	NSAttr     []SnapHostAttr
+	Registrant string
+	Contacts   []DomainContact
+	NSEntry    []string
 }
 
 // SnapMessage describes one poll message.
@@ -80,6 +123,7 @@ type SnapMessage struct {
 	QDate    time.Time // zero = clock now
 	Text     string
 	ResData  string
+	Ext      string
 	Transfer *TransferView
 	Pan      *PanView
 }
@@ -251,7 +295,7 @@ func (r *Registry) loadContacts(errs *loadErrs, in []SnapContact) {
 			d.Elements = slices.Clone(sc.Disclose.Elements)
 			c.Disclose = &d
 		}
-		if c.AuthInfo == "" {
+		if c.AuthInfo == "" && !r.allowEmptyContactAuth {
 			c.AuthInfo = r.newAuthInfo()
 		}
 		r.contacts[id] = c
@@ -319,20 +363,32 @@ func (r *Registry) loadDomains(errs *loadErrs, in []SnapDomain) {
 			}
 		}
 
+		var lockAdded []string
+		if sd.RegistryLock {
+			lockAdded = r.loadLockMarker(errs, name, sd, st)
+		}
+		if sd.Suspended && !contains(st, "serverHold") {
+			errs.addf("domain", name, "suspended", "suspended requires serverHold")
+		}
+
 		ds := r.loadDS(errs, name, sd)
 		rgp := r.loadRGP(errs, name, sd, pd, deleteAt)
 		grace := r.loadGrace(errs, name, sd, pd)
 
+		quar := r.loadQuarantine(errs, name, sd, pd, deleteAt)
+		vc := r.loadCase(errs, name, sd, st, pd)
 		r.nextDomain++
 		d := &Domain{
 			Name: name, ROID: fmt.Sprintf("%d-MOCK", r.nextDomain), ClID: sd.ClID, CrID: sd.CrID, UpID: sd.UpID,
 			CrDate: sd.CrDate, UpDate: sd.UpDate, ExDate: sd.ExDate, TrDate: sd.TrDate,
 			AuthInfo: sd.AuthInfo, AuthInfoAt: r.clock.Now(), Statuses: st, Registrant: sd.Registrant, Contacts: nilIfEmpty(cs), DeleteAt: deleteAt,
-			DS: ds, MaxSigLife: sd.MaxSigLife, RGP: rgp, Grace: grace,
+			DS: ds, MaxSigLife: sd.MaxSigLife, RGP: rgp, Grace: grace, DelDate: sd.ScheduledDelete, Quarantine: quar,
+			RegistryLock: sd.RegistryLock, LockAdded: lockAdded, Suspended: sd.Suspended, HoldAdded: sd.Suspended && sd.HoldAdded, Case: vc,
 		}
 		if d.CrID == "" {
 			d.CrID = d.ClID
 		}
+		r.loadWithdraw(errs, name, sd, d)
 		if d.AuthInfo == "" {
 			d.AuthInfo = r.newAuthInfo()
 		}
@@ -344,6 +400,26 @@ func (r *Registry) loadDomains(errs *loadErrs, in []SnapDomain) {
 		}
 		r.domains[name] = d
 	}
+}
+
+// loadLockMarker validates a seeded registry lock marker and returns the owned statuses (all three when unspecified).
+func (r *Registry) loadLockMarker(errs *loadErrs, name string, sd SnapDomain, st []string) []string {
+	for _, ls := range lockStatuses {
+		if !contains(st, ls) {
+			errs.addf("domain", name, "registryLock", "registryLock requires serverDeleteProhibited, serverTransferProhibited and serverUpdateProhibited")
+			return nil
+		}
+	}
+	if len(sd.LockAdded) == 0 {
+		return slices.Clone(lockStatuses)
+	}
+	owned := sortedUnique(sd.LockAdded)
+	for _, o := range owned {
+		if !contains(lockStatuses, o) {
+			errs.addf("domain", name, "registryLockOwned", "%q must be one of serverDeleteProhibited, serverTransferProhibited, serverUpdateProhibited", o)
+		}
+	}
+	return owned
 }
 
 // loadGrace validates seeded grace windows (stored sorted in fixed kind order) or, when none are given and grace is
@@ -515,6 +591,27 @@ func (r *Registry) loadHosts(errs *loadErrs, in []SnapHost) {
 	}
 }
 
+// loadHostAttrs parses seeded inline nameservers into sorted, normalised form.
+func loadHostAttrs(in []SnapHostAttr) ([]HostAttr, error) {
+	conv := make([]HostAttrInput, 0, len(in))
+	for _, a := range in {
+		hi := HostAttrInput{Name: a.Name}
+		for _, s := range a.Addrs {
+			ip, err := netip.ParseAddr(strings.TrimSpace(s))
+			if err != nil {
+				return nil, errf(KindSyntax, s, "invalid IP address")
+			}
+			kind := "v4"
+			if ip.Is6() {
+				kind = "v6"
+			}
+			hi.Addrs = append(hi.Addrs, HostAddrInput{IP: kind, Value: s})
+		}
+		conv = append(conv, hi)
+	}
+	return normHostAttrs(conv)
+}
+
 // linkLoaded resolves nameserver names to stored hosts and records the reverse references.
 func (r *Registry) linkLoaded(errs *loadErrs, in []SnapDomain) {
 	for _, sd := range in {
@@ -544,7 +641,20 @@ func (r *Registry) linkLoaded(errs *loadErrs, in []SnapDomain) {
 				d.NS = append(d.NS, h)
 			}
 		}
-		if !nsCountOK(len(d.NS)) {
+		if len(sd.NSAttr) > 0 {
+			if !r.hostAttr {
+				errs.addf("domain", dn, "nsAttr", "requires host attr mode")
+			}
+			if len(d.NS) > 0 {
+				errs.addf("domain", dn, "nsAttr", "excludes ns")
+			}
+			attrs, err := loadHostAttrs(sd.NSAttr)
+			if err != nil {
+				errs.add("domain", dn, "nsAttr", err)
+			}
+			d.NSAttr = attrs
+		}
+		if !nsCountOK(len(d.NS) + len(d.NSAttr)) {
 			r.relaxedNS = true
 		}
 		r.linkDomain(d)
@@ -588,9 +698,10 @@ func (r *Registry) loadTransfers(errs *loadErrs, in []SnapTransfer) {
 			if r.transferWindow > 0 {
 				acDate = st.ReDate.Add(r.transferWindow)
 			}
+			ext := r.loadTransferExt(errs, name, st)
 			d.Transfer = &TransferRecord{
 				Status: TrPending, ReID: st.ReID, AcID: d.ClID, ReDate: st.ReDate, AcDate: acDate,
-				Months: months, ExDate: AddMonths(d.ExDate, months),
+				Months: months, ExDate: AddMonths(d.ExDate, months), Ext: ext, NackReason: st.NackReason,
 			}
 			d.Statuses = sortedUnique(append(slices.Clone(d.Statuses), "pendingTransfer"))
 		}
@@ -636,7 +747,7 @@ func (r *Registry) loadMessages(errs *loadErrs, in []SnapMessage) {
 			errs.addf("message", fmt.Sprintf("messages[%d]", i), "clID", "poll queue for %s exceeds max-queue %d", sm.ClID, r.maxQueue)
 			continue
 		}
-		r.enqueueLocked(sm.ClID, Message{QDate: sm.QDate, Text: sm.Text, Transfer: sm.Transfer, Pan: sm.Pan, ResData: sm.ResData}, now)
+		r.enqueueLocked(sm.ClID, Message{QDate: sm.QDate, Text: sm.Text, Transfer: sm.Transfer, Pan: sm.Pan, ResData: sm.ResData, Ext: sm.Ext}, now)
 	}
 }
 
@@ -680,9 +791,17 @@ func (r *Registry) Snapshot() Snapshot {
 			ns = append(ns, h.Name)
 		}
 		slices.Sort(ns)
+		var nsAttr []SnapHostAttr
+		for _, a := range d.NSAttr {
+			sa := SnapHostAttr{Name: a.Name}
+			for _, ip := range a.Addrs {
+				sa.Addrs = append(sa.Addrs, ip.String())
+			}
+			nsAttr = append(nsAttr, sa)
+		}
 		var sts []string
 		for _, st := range d.Statuses {
-			if st != "pendingTransfer" {
+			if st != "pendingTransfer" && st != "pendingCreate" && st != "pendingRenew" && st != "pendingUpdate" {
 				sts = append(sts, st)
 			}
 		}
@@ -690,25 +809,126 @@ func (r *Registry) Snapshot() Snapshot {
 			Name: d.Name, ClID: d.ClID, CrID: d.CrID, UpID: d.UpID,
 			CrDate: d.CrDate, UpDate: d.UpDate, ExDate: d.ExDate, TrDate: d.TrDate, DeleteAt: d.DeleteAt,
 			AuthInfo: d.AuthInfo, Statuses: sts, Registrant: d.Registrant,
-			Contacts: nilIfEmpty(slices.Clone(d.Contacts)), NS: ns,
+			Contacts: nilIfEmpty(slices.Clone(d.Contacts)), NS: ns, NSAttr: nsAttr,
+			Withdrawn: d.Withdrawn, ZD: cloneBoolPtr(d.ZD),
 			DS: slices.Clone(d.DS), MaxSigLife: d.MaxSigLife, RGP: cloneRGP(d.RGP),
-			Grace: activeGrace(d.Grace, now),
+			ScheduledDelete: d.DelDate, Quarantine: cloneQuarantine(d.Quarantine),
+			Grace:        activeGrace(d.Grace, now),
+			RegistryLock: d.RegistryLock, LockAdded: slices.Clone(d.LockAdded), Suspended: d.Suspended, HoldAdded: d.HoldAdded,
+			Case: snapCase(d.Case),
 		})
 		if d.Transfer != nil && d.Transfer.Status == TrPending {
-			s.Transfers = append(s.Transfers, SnapTransfer{
+			st := SnapTransfer{
 				Domain: d.Name, ReID: d.Transfer.ReID, ReDate: d.Transfer.ReDate, Months: d.Transfer.Months,
-			})
+			}
+			st.Ext = snapTransferExt(d.Transfer.Ext)
+			st.NackReason = d.Transfer.NackReason
+			s.Transfers = append(s.Transfers, st)
 		}
+	}
+	for _, p := range r.pendingListLocked() {
+		s.Pending = append(s.Pending, SnapPending{Domain: p.Domain, Kind: p.Kind, Requester: p.Requester, ClTRID: p.ClTRID, SvTRID: p.SvTRID, At: p.At})
 	}
 	for _, clID := range slices.Sorted(maps.Keys(r.queues)) {
 		for _, m := range r.queues[clID] {
 			m = cloneMessage(m)
 			s.Messages = append(s.Messages, SnapMessage{
-				ID: m.ID, ClID: clID, QDate: m.QDate, Text: m.Text, ResData: m.ResData, Transfer: m.Transfer, Pan: m.Pan,
+				ID: m.ID, ClID: clID, QDate: m.QDate, Text: m.Text, ResData: m.ResData, Ext: m.Ext, Transfer: m.Transfer, Pan: m.Pan,
 			})
 		}
 	}
 	return s
+}
+
+func snapCase(c *VerificationCase) *SnapCase {
+	if c == nil {
+		return nil
+	}
+	return &SnapCase{Opened: c.Opened, Deactivate: c.Deactivate, Delete: c.Delete, Held: c.Held, HoldAdded: c.HoldAdded}
+}
+
+// loadCase validates a seeded verification case.
+func (r *Registry) loadCase(errs *loadErrs, name string, sd SnapDomain, st []string, pd bool) *VerificationCase {
+	c := sd.Case
+	if c == nil {
+		return nil
+	}
+	ok := true
+	switch {
+	case pd || sd.RGP != nil || sd.Quarantine != nil:
+		errs.addf("domain", name, "case", "excludes pendingDelete, rgp and quarantine")
+		ok = false
+	case c.Deactivate.IsZero() || c.Delete.IsZero():
+		errs.addf("domain", name, "case", "deactivation and deletion are required")
+		ok = false
+	case !c.Delete.After(c.Deactivate):
+		errs.addf("domain", name, "case", "deletion must be after deactivation")
+		ok = false
+	case c.HoldAdded && !c.Held:
+		errs.addf("domain", name, "case", "hold_added requires held")
+		ok = false
+	case c.HoldAdded && !contains(st, "serverHold"):
+		errs.addf("domain", name, "case", "hold_added requires serverHold in statuses")
+		ok = false
+	}
+	if !ok {
+		return nil
+	}
+	opened := c.Opened
+	if opened.IsZero() {
+		opened = r.clock.Now()
+	}
+	return &VerificationCase{Opened: opened, Deactivate: c.Deactivate, Delete: c.Delete, Held: c.Held, HoldAdded: c.HoldAdded}
+}
+
+func cloneQuarantine(q *QuarantineState) *QuarantineState {
+	if q == nil {
+		return nil
+	}
+	c := *q
+	return &c
+}
+
+// loadQuarantine validates a seeded scheduled delete date and quarantine state.
+func (r *Registry) loadQuarantine(errs *loadErrs, name string, sd SnapDomain, pd bool, deleteAt time.Time) *QuarantineState {
+	if !sd.ScheduledDelete.IsZero() {
+		switch {
+		case !r.scheduledDelete:
+			errs.addf("domain", name, "scheduledDelete", "requires scheduled delete mode")
+		case pd:
+			errs.addf("domain", name, "scheduledDelete", "excludes status pendingDelete")
+		case sd.ScheduledDelete.After(sd.ExDate):
+			errs.addf("domain", name, "scheduledDelete", "after exDate")
+		}
+	}
+	if sd.Quarantine == nil {
+		return nil
+	}
+	q := *sd.Quarantine
+	switch {
+	case r.quarantine <= 0:
+		errs.addf("domain", name, "quarantine", "requires quarantine mode (--quarantine)")
+		return nil
+	case !pd:
+		errs.addf("domain", name, "quarantine", "requires status pendingDelete")
+		return nil
+	case sd.RGP != nil:
+		errs.addf("domain", name, "quarantine", "excludes rgp")
+		return nil
+	case !sd.ScheduledDelete.IsZero():
+		errs.addf("domain", name, "quarantine", "excludes scheduledDelete")
+		return nil
+	}
+	if q.Start.IsZero() {
+		q.Start = deleteAt
+	}
+	if q.End.IsZero() {
+		q.End = q.Start.Add(r.quarantine)
+	}
+	if q.End.Before(q.Start) {
+		errs.addf("domain", name, "quarantine", "end before start")
+	}
+	return &q
 }
 
 func cloneRGP(g *RGPState) *RGPState {
@@ -726,6 +946,107 @@ func activeGrace(ws []GraceWindow, now time.Time) []GraceWindow {
 		if w.End.After(now) {
 			out = append(out, w)
 		}
+	}
+	return out
+}
+
+func cloneBoolPtr(b *bool) *bool {
+	if b == nil {
+		return nil
+	}
+	c := *b
+	return &c
+}
+
+// loadWithdraw validates and applies the seeded withdraw marker.
+func (r *Registry) loadWithdraw(errs *loadErrs, name string, sd SnapDomain, d *Domain) {
+	switch {
+	case sd.ZD != nil && !sd.Withdrawn:
+		errs.addf("domain", name, "zd", "zd requires withdrawn")
+	case !sd.Withdrawn:
+		return
+	case r.withdrawRegistrar == "":
+		errs.addf("domain", name, "withdrawn", "withdrawn requires a profile with a withdraw pseudo-registrar")
+	case sd.ClID != r.withdrawRegistrar:
+		errs.addf("domain", name, "withdrawn", "withdrawn requires clID %q", r.withdrawRegistrar)
+	case contains(sd.Statuses, "pendingDelete") || !sd.ScheduledDelete.IsZero():
+		errs.addf("domain", name, "withdrawn", "withdrawn excludes pendingDelete and a scheduled delete")
+	default:
+		d.Withdrawn = true
+		d.ZD = cloneBoolPtr(sd.ZD)
+	}
+}
+
+// loadTransferExt validates the syntax of a seeded transfer payload and converts it to stored form.
+func (r *Registry) loadTransferExt(errs *loadErrs, name string, st SnapTransfer) *TransferExt {
+	if st.NackReason < 0 || st.NackReason > 6 {
+		errs.addf("transfer", name, "nackReason", "%d is outside 0..6", st.NackReason)
+	}
+	e := st.Ext
+	if e == nil {
+		return nil
+	}
+	out := &TransferExt{Registrant: e.Registrant, NSEntry: slices.Clone(e.NSEntry)}
+	for _, raw := range e.NS {
+		n, err := NormalizeName(raw)
+		if err != nil {
+			errs.add("transfer", name, "ext.ns", err)
+			continue
+		}
+		out.NS = append(out.NS, n)
+	}
+	for _, a := range e.NSAttr {
+		hi := HostAttrInput{Name: a.Name}
+		for _, s := range a.Addrs {
+			ip, err := netip.ParseAddr(strings.TrimSpace(s))
+			if err != nil {
+				errs.addf("transfer", name, "ext.nsAttr", "invalid IP address %q", s)
+				continue
+			}
+			kind := "v4"
+			if ip.Is6() {
+				kind = "v6"
+			}
+			hi.Addrs = append(hi.Addrs, HostAddrInput{IP: kind, Value: s})
+		}
+		if _, err := NormalizeName(a.Name); err != nil {
+			errs.add("transfer", name, "ext.nsAttr", err)
+		}
+		out.NSAttr = append(out.NSAttr, hi)
+	}
+	if len(e.NS) > 0 && len(e.NSAttr) > 0 {
+		errs.addf("transfer", name, "ext", "ns and nsAttr are mutually exclusive")
+	}
+	if n := len(e.Registrant); e.Registrant != "" && (n < 3 || n > 16) {
+		errs.addf("transfer", name, "ext.registrant", "length must be 3..16")
+	}
+	for _, c := range e.Contacts {
+		if n := len(c.ID); n < 3 || n > 16 {
+			errs.addf("transfer", name, "ext.contacts", "contact id %q length must be 3..16", c.ID)
+		}
+		if c.Type != "admin" && c.Type != "billing" && c.Type != "tech" {
+			errs.addf("transfer", name, "ext.contacts", "contact type %q must be admin, billing or tech", c.Type)
+		}
+	}
+	out.Contacts = slices.Clone(e.Contacts)
+	return out
+}
+
+// snapTransferExt converts a stored payload to its snapshot form (deep copy).
+func snapTransferExt(e *TransferExt) *SnapTransferExt {
+	if e == nil {
+		return nil
+	}
+	out := &SnapTransferExt{
+		NS: slices.Clone(e.NS), Registrant: e.Registrant,
+		Contacts: slices.Clone(e.Contacts), NSEntry: slices.Clone(e.NSEntry),
+	}
+	for _, a := range e.NSAttr {
+		sa := SnapHostAttr{Name: a.Name}
+		for _, ad := range a.Addrs {
+			sa.Addrs = append(sa.Addrs, ad.Value)
+		}
+		out.NSAttr = append(out.NSAttr, sa)
 	}
 	return out
 }

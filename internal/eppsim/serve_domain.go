@@ -11,7 +11,7 @@ import (
 	"github.com/riftcell/epp-test/internal/eppsim/store"
 )
 
-func (s *Server) domainCreate(sess *session, frame []byte) result.Spec {
+func (s *Server) domainCreate(sess *session, res command.Result, frame []byte) result.Spec {
 	var p command.DomainCreate
 	if err := command.DecodeObject(frame, "create", command.NSDomain, &p); err != nil {
 		return decodeErrSpec("domain:create", err)
@@ -28,6 +28,7 @@ func (s *Server) domainCreate(sess *session, frame []byte) result.Spec {
 		in.Registrant = *p.Registrant
 	}
 	in.NS, in.HostAttr = nsIn(p.NS)
+	in.NSAttr = nsAttrIn(p.NS)
 	sd, spec, ok := secDNSCreateIn(frame)
 	if !ok {
 		return spec
@@ -41,11 +42,19 @@ func (s *Server) domainCreate(sess *session, frame []byte) result.Spec {
 		in.MaxSigLife = sd.MaxSigLife
 		in.KeyData = sd.HasKeyData()
 	}
+	in.TRID = s.pendingTRIDFor(sess, res, store.PendingCreate)
+	sv := in.TRID.Sv
 	v, err := sess.reg.CreateDomain(sess.clID, in)
 	if err != nil {
-		return storeErrSpec(err)
+		spec := storeErrSpec(err)
+		spec.SvTRID = sv
+		return spec
 	}
-	return result.Spec{Code: result.CodeSuccess, ResData: domainCreData(v)}
+	code := result.CodeSuccess
+	if v.Pending {
+		code = result.CodePendingAction
+	}
+	return result.Spec{Code: code, ResData: domainCreData(v), SvTRID: sv}
 }
 
 // dsIn converts decoded dsData to store input.
@@ -173,6 +182,22 @@ func nsIn(ns *command.DomainNS) (names []string, hostAttr bool) {
 	return ns.HostObj, len(ns.HostAttr) > 0
 }
 
+// nsAttrIn maps hostAttr elements to store input; nil-safe.
+func nsAttrIn(ns *command.DomainNS) []store.HostAttrInput {
+	if ns == nil {
+		return nil
+	}
+	out := make([]store.HostAttrInput, 0, len(ns.HostAttr))
+	for _, a := range ns.HostAttr {
+		in := store.HostAttrInput{Name: a.HostName}
+		for _, ad := range a.HostAddr {
+			in.Addrs = append(in.Addrs, store.HostAddrInput{IP: ad.IP, Value: ad.Value})
+		}
+		out = append(out, in)
+	}
+	return out
+}
+
 func contactsIn(cs []command.DomainContactRef) []store.DomainContact {
 	out := make([]store.DomainContact, 0, len(cs))
 	for _, c := range cs {
@@ -205,10 +230,10 @@ func (s *Server) domainInfo(sess *session, frame []byte) result.Spec {
 	if err != nil {
 		return storeErrSpec(err)
 	}
-	return result.Spec{Code: result.CodeSuccess, ResData: domainInfData(v, withAuth), Ext: s.domainInfoExt(sess, v)}
+	return result.Spec{Code: result.CodeSuccess, ResData: domainInfData(v, withAuth), Ext: s.domainInfoExt(sess, v) + s.prof.DomainInfoExt(s.profileEnv(sess), v)}
 }
 
-func (s *Server) domainUpdate(sess *session, frame []byte) result.Spec {
+func (s *Server) domainUpdate(sess *session, res command.Result, frame []byte) result.Spec {
 	var p command.DomainUpdate
 	if err := command.DecodeObject(frame, "update", command.NSDomain, &p); err != nil {
 		return decodeErrSpec("domain:update", err)
@@ -218,6 +243,7 @@ func (s *Server) domainUpdate(sess *session, frame []byte) result.Spec {
 		var ha bool
 		in.AddNS, ha = nsIn(p.Add.NS)
 		in.HostAttr = in.HostAttr || ha
+		in.AddAttr = nsAttrIn(p.Add.NS)
 		in.AddContacts = contactsIn(p.Add.Contact)
 		in.AddStatus = statusList(p.Add.Status)
 	}
@@ -225,6 +251,9 @@ func (s *Server) domainUpdate(sess *session, frame []byte) result.Spec {
 		var ha bool
 		in.RemNS, ha = nsIn(p.Rem.NS)
 		in.HostAttr = in.HostAttr || ha
+		for _, a := range nsAttrIn(p.Rem.NS) {
+			in.RemAttr = append(in.RemAttr, a.Name)
+		}
 		in.RemContacts = contactsIn(p.Rem.Contact)
 		in.RemStatus = statusList(p.Rem.Status)
 	}
@@ -247,13 +276,21 @@ func (s *Server) domainUpdate(sess *session, frame []byte) result.Spec {
 	if spec, ok := secDNSUpdateIn(frame, &in); !ok {
 		return spec
 	}
-	if _, err := sess.reg.UpdateDomain(sess.clID, in); err != nil {
-		return storeErrSpec(err)
+	in.TRID = s.pendingTRIDFor(sess, res, store.PendingUpdate)
+	sv := in.TRID.Sv
+	v, err := sess.reg.UpdateDomain(sess.clID, in)
+	if err != nil {
+		spec := storeErrSpec(err)
+		spec.SvTRID = sv
+		return spec
 	}
-	return result.Spec{Code: result.CodeSuccess}
+	if v.Pending {
+		return result.Spec{Code: result.CodePendingAction, SvTRID: sv}
+	}
+	return result.Spec{Code: result.CodeSuccess, SvTRID: sv}
 }
 
-func (s *Server) domainRenew(sess *session, frame []byte) result.Spec {
+func (s *Server) domainRenew(sess *session, res command.Result, frame []byte) result.Spec {
 	var p command.DomainRenew
 	if err := command.DecodeObject(frame, "renew", command.NSDomain, &p); err != nil {
 		return decodeErrSpec("domain:renew", err)
@@ -263,11 +300,18 @@ func (s *Server) domainRenew(sess *session, frame []byte) result.Spec {
 		in.Period = p.Period.Value
 		in.PeriodUnit = p.Period.Unit
 	}
+	in.TRID = s.pendingTRIDFor(sess, res, store.PendingRenew)
+	sv := in.TRID.Sv
 	v, err := sess.reg.RenewDomain(sess.clID, in)
 	if err != nil {
-		return storeErrSpec(err)
+		spec := storeErrSpec(err)
+		spec.SvTRID = sv
+		return spec
 	}
-	return result.Spec{Code: result.CodeSuccess, ResData: domainRenData(v)}
+	if v.Pending {
+		return result.Spec{Code: result.CodePendingAction, SvTRID: sv}
+	}
+	return result.Spec{Code: result.CodeSuccess, ResData: domainRenData(v), SvTRID: sv}
 }
 
 func (s *Server) domainDelete(sess *session, frame []byte) result.Spec {
@@ -275,7 +319,11 @@ func (s *Server) domainDelete(sess *session, frame []byte) result.Spec {
 	if err := command.DecodeObject(frame, "delete", command.NSDomain, &p); err != nil {
 		return decodeErrSpec("domain:delete", err)
 	}
-	pending, err := sess.reg.DeleteDomain(sess.clID, p.Name)
+	opts, spec := s.prof.PreDomainDelete(s.profileEnv(sess), frame)
+	if spec != nil {
+		return *spec
+	}
+	pending, err := sess.reg.DeleteDomainOpts(sess.clID, p.Name, opts)
 	if err != nil {
 		return storeErrSpec(err)
 	}
@@ -300,6 +348,17 @@ func domainInfData(v store.DomainView, withAuth bool) string {
 	for _, c := range v.Contacts {
 		b.WriteString(`<domain:contact type="` + esc(c.Type) + `">` + esc(c.ID) + `</domain:contact>`)
 	}
+	if len(v.NSAttr) > 0 {
+		b.WriteString(`<domain:ns>`)
+		for _, a := range v.NSAttr {
+			b.WriteString(`<domain:hostAttr><domain:hostName>` + esc(a.Name) + `</domain:hostName>`)
+			for _, ad := range a.Addrs {
+				b.WriteString(`<domain:hostAddr ip="` + esc(ad.IP) + `">` + esc(ad.Value) + `</domain:hostAddr>`)
+			}
+			b.WriteString(`</domain:hostAttr>`)
+		}
+		b.WriteString(`</domain:ns>`)
+	}
 	if len(v.NS) > 0 {
 		b.WriteString(`<domain:ns>`)
 		for _, n := range v.NS {
@@ -314,7 +373,9 @@ func domainInfData(v store.DomainView, withAuth bool) string {
 	b.WriteString(`<domain:crID>` + esc(v.CrID) + `</domain:crID>`)
 	b.WriteString(`<domain:crDate>` + fmtDate(v.CrDate) + `</domain:crDate>`)
 	if !v.UpDate.IsZero() {
-		b.WriteString(`<domain:upID>` + esc(v.UpID) + `</domain:upID>`)
+		if v.UpID != "" { // upID has a 3-character minimum; system updates (clock-driven) have no updater
+			b.WriteString(`<domain:upID>` + esc(v.UpID) + `</domain:upID>`)
+		}
 		b.WriteString(`<domain:upDate>` + fmtDate(v.UpDate) + `</domain:upDate>`)
 	}
 	b.WriteString(`<domain:exDate>` + fmtDate(v.ExDate) + `</domain:exDate>`)
@@ -349,32 +410,42 @@ func (s *Server) domainTransfer(sess *session, res command.Result, frame []byte)
 	if err := command.DecodeObject(frame, "transfer", command.NSDomain, &p); err != nil {
 		return decodeErrSpec("domain:transfer", err)
 	}
+	pre, rej := s.prof.PreDomainTransfer(s.profileEnv(sess), res.TransferOp, frame)
+	if rej != nil {
+		return *rej
+	}
 	var v store.TransferView
 	var err error
 	code := result.CodeSuccess
+	var sv string // svTRID shared by the response and a transfer request's pending action (31-09)
 	switch res.TransferOp {
 	case "request":
 		in := store.DomainTransferReq{Name: p.Name, AuthInfo: domainPW(p.AuthInfo)}
 		if p.Period != nil {
 			in.Period, in.PeriodUnit = p.Period.Value, p.Period.Unit
 		}
+		sv = s.nextSvTRID()
+		in.TRID = store.TRID{Cl: res.ClTRID, Sv: sv}
+		in.Ext = pre.Ext
 		v, err = sess.reg.TransferRequest(sess.clID, in)
 	case "approve":
 		v, err = sess.reg.TransferApprove(sess.clID, p.Name)
 	case "reject":
-		v, err = sess.reg.TransferReject(sess.clID, p.Name)
+		v, err = sess.reg.TransferRejectReason(sess.clID, p.Name, pre.NackReason)
 	case "cancel":
 		v, err = sess.reg.TransferCancel(sess.clID, p.Name)
 	case "query":
 		v, err = sess.reg.TransferQuery(sess.clID, p.Name)
 	}
 	if err != nil {
-		return storeErrSpec(err)
+		spec := storeErrSpec(err)
+		spec.SvTRID = sv
+		return spec
 	}
 	if res.TransferOp == "request" && v.Status == store.TrPending {
 		code = result.CodePendingAction
 	}
-	return result.Spec{Code: code, ResData: domainTrnData(v)}
+	return result.Spec{Code: code, ResData: domainTrnData(v), SvTRID: sv}
 }
 
 // domainRestore handles the RFC 3915 two-step restore (rgp:update with rgp:restore op=request|report).
@@ -400,6 +471,10 @@ func (s *Server) domainRestore(sess *session, frame []byte, p command.DomainUpda
 		}
 		if _, err := sess.reg.RestoreRequest(sess.clID, p.Name); err != nil {
 			return storeErrSpec(err)
+		}
+		if sess.reg.RestoreMode() == store.RestoreModeRequest {
+			// The domain is already active, so there is no pendingRestore to report in rgp:upData.
+			return result.Spec{Code: result.CodeSuccess}
 		}
 		return result.Spec{Code: result.CodeSuccess, Ext: rgpUpData(store.RGPPendingRestore)}
 	case "report":
@@ -455,4 +530,14 @@ func validateRestoreReport(r *command.RGPReport) result.Spec {
 		return result.Spec{Code: result.CodeParamSyntax, Value: "rgp:statement", Reason: "at most two statements"}
 	}
 	return result.Spec{}
+}
+
+// pendingTRIDFor allocates the svTRID of a command whose op is a pending action (31-10) and returns the
+// store TRID (the client's clTRID plus that svTRID). It allocates only when the op is enabled, so the mock-N
+// sequence is unchanged otherwise (zero TRID); the caller reuses TRID.Sv in the response (also on errors).
+func (s *Server) pendingTRIDFor(sess *session, res command.Result, op store.PendingOps) store.TRID {
+	if !sess.reg.PendingEnabled(op) {
+		return store.TRID{}
+	}
+	return store.TRID{Cl: res.ClTRID, Sv: s.nextSvTRID()}
 }

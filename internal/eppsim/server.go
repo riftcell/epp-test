@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/riftcell/epp-test/internal/eppsim/seed"
 	"github.com/riftcell/epp-test/internal/eppsim/simtime"
 	"github.com/riftcell/epp-test/internal/eppsim/store"
+	"github.com/riftcell/epp-test/internal/eppxsd"
 	"github.com/riftcell/epp-test/pkg/epp/frame"
 	"github.com/riftcell/epp-test/pkg/epp/record"
 	"github.com/riftcell/epp-test/pkg/fault"
@@ -27,6 +29,9 @@ import (
 
 // Config configures a Server. Profile must have had ParseDurations called.
 type Config struct {
+	// Logf is the per-server log sink; nil means the global log.Printf (CLI behaviour).
+	Logf func(format string, args ...any)
+
 	// Version is the server build version reported by epp_mock_build_info; "" means "unknown".
 	Version  string
 	Profile  fault.FaultProfile
@@ -52,6 +57,18 @@ type Config struct {
 	// DeleteGrace keeps a deleted domain in pendingDelete for this long on the virtual clock before it is
 	// purged (D-01); domain:delete then answers 1001. 0 (or negative) deletes immediately with 1000.
 	DeleteGrace time.Duration
+	// Quarantine is the EURid-style quarantine length after a delete or expiry (restorable by renew, then
+	// purged); <= 0 (or DurationNone) is off. It cannot be combined with an explicit RGP or DeleteGrace.
+	Quarantine time.Duration
+
+	// HostAttr accepts inline nameservers (domain:hostAttr, RFC 5731) on domain create and update. Off (default)
+	// answers 2102.
+	HostAttr bool
+	// RestoreMode is how rgp:restore completes: "" or "report" (two-step: request, then report) or "request"
+	// (op=request restores at once and a later op=report answers 2304).
+	RestoreMode string
+	// PollFormat is "" or "generic" (registry-neutral poll payloads) or "profile" (registry-specific payloads).
+	PollFormat string
 	// RGP enables the RFC 3915 redemption grace period (D-01): domain:delete answers 1001 and the domain passes
 	// redemptionPeriod -> pendingDelete -> purge on the virtual clock, restorable via rgp:restore. RGP wins over
 	// DeleteGrace (D-03). Ignored in stateless mode.
@@ -71,9 +88,17 @@ type Config struct {
 	TransferLock time.Duration
 	// ContactTransfer enables contact transfer commands; false = off.
 	ContactTransfer bool
-	// PollEvents is a comma list of server-initiated poll classes: purge, expiry, autorenew, restore, status, all.
+	// PollEvents is a comma list of server-initiated poll classes: purge, expiry, autorenew, restore, status, registry_lock, registry_unlock, suspend, reinstate, contact_cleanup, all.
 	// "" = none.
 	PollEvents string
+	// PollEventPanData attaches domain:panData to the registry_lock, registry_unlock, suspend and reinstate poll
+	// messages (never contact_cleanup). Default off.
+	PollEventPanData bool
+	// PendingActions is a comma list of commands that become pending actions awaiting registry approval: create, renew, transfer, update, all. "" = none.
+	PendingActions string
+	// ContactCleanupInterval runs one contact cleanup each time the virtual clock crosses a multiple of this
+	// interval from the clock start. 0 (or store.DurationNone) = off.
+	ContactCleanupInterval time.Duration
 	// ClockMode selects frozen (default, "") or running virtual time (D-01). Any value other than ClockRunning is frozen.
 	ClockMode ClockMode
 	// TransferWindow auto-approves pending domain transfers after this long on the virtual clock (D-03..D-05).
@@ -110,13 +135,33 @@ type Config struct {
 	// Explicit marks lifecycle settings the user set by flag, env or option; a profile default never overrides
 	// them (D-19).
 	Explicit ExplicitSettings
+	// LifecycleDefaults applies the built-in profile's lifecycle default set (PROF-11). It needs a built-in profile
+	// (or a profile file with a built-in base) and stateful mode; see CheckLifecycleDefaults.
+	LifecycleDefaults bool
+	// ExplicitSource labels where each Explicit setting came from ("flag", "env"); used only for the startup log.
+	// Keys are the setting names listed in LifecycleSources. Missing keys read as "option".
+	ExplicitSource map[string]string
+
+	// ValidateResponses checks every generated response against the embedded schemas, logging and counting
+	// failures; the wire bytes never change.
+	ValidateResponses bool
+	// ValidateRequests checks every request against the embedded schemas: off (default), warn (log and count,
+	// process normally) or reject (answer 2001, keep the session, change nothing). Ignored in replay mode.
+	ValidateRequests ValidateMode
+	// XSDValidator replaces the embedded schema bundle for response and request checks (nil uses the bundle).
+	XSDValidator eppxsd.Validator
+	// ValidateReplayed extends the response check to replay output and user fixture files.
+	ValidateReplayed bool
+	// ResponseCheckHook receives each schema-invalid generated response (frame and "path: reason" issues). It
+	// is the Go test helper sink and is nil in the CLI. Setting it turns the check on.
+	ResponseCheckHook func(frame []byte, issues []string)
 
 	nowFn func() time.Time // tests only: real-time source for ClockRunning; nil = time.Now
 }
 
 // ExplicitSettings marks lifecycle settings chosen explicitly by the user (true = a profile default never overrides it).
 type ExplicitSettings struct {
-	Grace, AddGrace, RenewGrace, AutoRenewGrace, TransferGrace, ExDateMode, TransferLock, ContactTransfer, RGP, DeleteGrace bool
+	Grace, AddGrace, RenewGrace, AutoRenewGrace, TransferGrace, ExDateMode, TransferLock, ContactTransfer, HostAttr, RestoreMode, PollFormat, RGP, DeleteGrace, Quarantine bool
 }
 
 // ErrProfileConflict reports a registry profile combined with a profile file.
@@ -130,61 +175,9 @@ func CheckUserProfile(p *profile.Profile, m Mode) error {
 	return nil
 }
 
-// mergeProfileLifecycle applies the profile's lifecycle defaults to cfg unless explicitly set, returning notes.
-func mergeProfileLifecycle(cfg *Config, p *profile.Profile) []string {
-	l := p.Defaults().Lifecycle
-	if l == nil {
-		return nil
-	}
-	var notes []string
-	name := p.Name()
-	apply := func(flag string, explicit bool, set bool, pv, cv any, assign func()) {
-		if !set {
-			return
-		}
-		if explicit {
-			notes = append(notes, fmt.Sprintf("profile=%s: %s=%v overridden by user (--%s=%v)", name, flag, pv, flag, cv))
-			return
-		}
-		assign()
-		notes = append(notes, fmt.Sprintf("profile=%s: set %s=%v (profile default)", name, flag, pv))
-	}
-	e := cfg.Explicit
-	if l.Grace != nil {
-		apply("grace", e.Grace, true, *l.Grace, cfg.Grace, func() { cfg.Grace = *l.Grace })
-	}
-	if l.AddGrace != nil {
-		apply("add-grace", e.AddGrace, true, *l.AddGrace, cfg.AddGrace, func() { cfg.AddGrace = *l.AddGrace })
-	}
-	if l.RenewGrace != nil {
-		apply("renew-grace", e.RenewGrace, true, *l.RenewGrace, cfg.RenewGrace, func() { cfg.RenewGrace = *l.RenewGrace })
-	}
-	if l.AutoRenewGrace != nil {
-		apply("autorenew-grace", e.AutoRenewGrace, true, *l.AutoRenewGrace, cfg.AutoRenewGrace, func() { cfg.AutoRenewGrace = *l.AutoRenewGrace })
-	}
-	if l.TransferGrace != nil {
-		apply("transfer-grace", e.TransferGrace, true, *l.TransferGrace, cfg.TransferGrace, func() { cfg.TransferGrace = *l.TransferGrace })
-	}
-	if l.ExDateMode != nil {
-		apply("exdate-mode", e.ExDateMode, true, *l.ExDateMode, cfg.ExDateMode, func() { cfg.ExDateMode = *l.ExDateMode })
-	}
-	if l.TransferLock != nil {
-		apply("transfer-lock", e.TransferLock, true, *l.TransferLock, cfg.TransferLock, func() { cfg.TransferLock = *l.TransferLock })
-	}
-	if l.ContactTransfer != nil {
-		apply("contact-transfer", e.ContactTransfer, true, *l.ContactTransfer, cfg.ContactTransfer, func() { cfg.ContactTransfer = *l.ContactTransfer })
-	}
-	if l.RGP != nil {
-		apply("rgp", e.RGP, true, *l.RGP, cfg.RGP, func() { cfg.RGP = *l.RGP })
-	}
-	if l.DeleteGrace != nil {
-		apply("delete-grace", e.DeleteGrace, true, *l.DeleteGrace, cfg.DeleteGrace, func() { cfg.DeleteGrace = *l.DeleteGrace })
-	}
-	return notes
-}
-
 // Server is an EPP simulator. Create it with New and run it with Serve.
 type Server struct {
+	logf   func(format string, args ...any)
 	cfg    Config
 	svTRID atomic.Int64
 	auth   *authStore
@@ -195,11 +188,16 @@ type Server struct {
 	byClID  map[string]*store.Registry
 	connSeq atomic.Int64
 
+	faultProf  atomic.Pointer[fault.FaultProfile]     // runtime-swappable fault profile; Reset never touches it
+	faultSeq   atomic.Uint64                          // per-connection fault sequence, separate from connSeq
+	engineHook func(seq uint64, e *fault.FaultEngine) // test hook, set before Serve
+
 	prof              *profile.Profile
 	transferImmediate bool
 	authInfoTTL       time.Duration
 	authInfoTTLReason string
 	profileNotes      []string
+	lifecycleSources  []LifecycleSource
 
 	fixtures      *fixture.Set
 	replayStrict  bool
@@ -218,20 +216,25 @@ type Server struct {
 	baseline *seed.Seed
 	baseSnap store.Snapshot
 
-	mu      sync.Mutex
-	conns   map[net.Conn]struct{}
-	metrics *metrics.Set // observability counters (leaf lock)
-	closing bool
-	wg      sync.WaitGroup
+	mu         sync.Mutex
+	conns      map[net.Conn]*connRec
+	sessCounts map[string]*sessionCounters
+	metrics    *metrics.Set // observability counters (leaf lock)
+	xsd        xsdState     // lazily built schema validator for the response self-check
+	closing    bool
+	wg         sync.WaitGroup
 }
 
 // ErrGraceNeedsRGP reports Config.Grace without Config.RGP (Phase 21 D-07).
 var ErrGraceNeedsRGP = errors.New("grace statuses require RGP: --grace needs --rgp")
 
+// ErrQuarantineConflict reports quarantine combined with an RGP or a delete grace.
+var ErrQuarantineConflict = errors.New("quarantine and rgp delete grace cannot both be enabled (--quarantine with --rgp or --delete-grace)")
+
 // lifecycleSet reports whether any Phase 21 lifecycle setting is non-zero.
 func (c Config) lifecycleSet() bool {
 	return c.Grace || c.AddGrace != 0 || c.RenewGrace != 0 || c.AutoRenewGrace != 0 || c.TransferGrace != 0 ||
-		(c.ExDateMode != "" && c.ExDateMode != "off") || c.TransferLock != 0 || c.ContactTransfer || c.PollEvents != ""
+		(c.ExDateMode != "" && c.ExDateMode != "off") || c.TransferLock != 0 || c.ContactTransfer || c.HostAttr || c.RestoreMode != "" || c.PollFormat != "" || c.PollEvents != "" || c.PollEventPanData || c.PendingActions != "" || c.ContactCleanupInterval != 0 || c.Quarantine != 0
 }
 
 // ErrProfileStateless reports that a named registry profile was combined with stateless mode (D-08).
@@ -274,8 +277,19 @@ func NewServer(cfg Config) (*Server, error) {
 	if cfg.ReplayStrict && cfg.Replay == nil {
 		return nil, ErrReplayStrictNoReplay
 	}
+	logf := cfg.Logf
+	if logf == nil {
+		logf = log.Printf
+	}
 	var prof *profile.Profile
 	var mergeNotes []string
+	if cfg.LifecycleDefaults {
+		if err := CheckLifecycleDefaults(cfg.RegistryProfile, cfg.UserProfile, cfg.Mode); err != nil {
+			return nil, err
+		}
+	}
+	applied := map[string]string{}
+	var layers []lifecycleLayer
 	if cfg.UserProfile != nil {
 		if cfg.RegistryProfile != "" && cfg.RegistryProfile != "generic" {
 			return nil, ErrProfileConflict
@@ -285,7 +299,16 @@ func NewServer(cfg Config) (*Server, error) {
 		}
 		prof = cfg.UserProfile
 		if cfg.Mode != ModeStateless {
-			mergeNotes = mergeProfileLifecycle(&cfg, prof)
+			if l := prof.Defaults().Lifecycle; l != nil {
+				layers = append(layers, lifecycleLayer{label: "profile-file", owner: prof.Name(), set: l})
+			}
+			if cfg.LifecycleDefaults && prof.Base() != "generic" {
+				if bp, err := profile.Get(prof.Base()); err == nil {
+					if ls := bp.LifecycleSet(); ls != nil {
+						layers = append(layers, lifecycleLayer{label: "lifecycle-defaults:" + bp.Name(), owner: bp.Name(), set: ls.Values})
+					}
+				}
+			}
 		}
 	} else {
 		var err error
@@ -293,16 +316,39 @@ func NewServer(cfg Config) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
+		if cfg.LifecycleDefaults {
+			if ls := prof.LifecycleSet(); ls != nil {
+				layers = append(layers, lifecycleLayer{label: "lifecycle-defaults:" + prof.Name(), owner: prof.Name(), set: ls.Values})
+			}
+		}
+	}
+	if len(layers) > 0 {
+		mergeNotes = mergeLifecycleLayers(&cfg, layers, applied)
+	}
+	if cfg.TransferLock == store.DurationNone {
+		cfg.TransferLock = 0
+	}
+	if cfg.DeleteGrace == store.DurationNone {
+		cfg.DeleteGrace = 0
+	}
+	if cfg.Quarantine == store.DurationNone {
+		cfg.Quarantine = 0
+	}
+	if cfg.Mode != ModeStateless && cfg.Quarantine > 0 && (cfg.RGP || cfg.DeleteGrace > 0) {
+		return nil, ErrQuarantineConflict
 	}
 	if cfg.Mode != ModeStateless && cfg.RGP && cfg.DeleteGrace > 0 {
-		log.Printf("mock-epp-server: warning: --delete-grace is ignored because --rgp is on")
+		logf("mock-epp-server: warning: --delete-grace is ignored because --rgp is on")
 	}
 	if cfg.Mode == ModeStateless {
 		if cfg.lifecycleSet() {
-			log.Printf("mock-epp-server: warning: lifecycle settings are ignored in stateless mode")
+			logf("mock-epp-server: warning: lifecycle settings are ignored in stateless mode")
 		}
 	} else {
 		if cfg.Grace && !cfg.RGP {
+			if cfg.LifecycleDefaults {
+				return nil, fmt.Errorf("--lifecycle-defaults (profile %s) turns grace on but rgp is off; drop --rgp=false or set --grace=false: %w", prof.Name(), ErrGraceNeedsRGP)
+			}
 			if prof.UserDefined() {
 				return nil, fmt.Errorf("profile file (profile %s, source %s): grace is on but rgp is off in the profile and flags; set rgp: true in the profile or pass --rgp: %w", prof.Name(), prof.Source(), ErrGraceNeedsRGP)
 			}
@@ -311,8 +357,17 @@ func NewServer(cfg Config) (*Server, error) {
 		if _, err := store.ParseExDateMode(cfg.ExDateMode); err != nil {
 			return nil, fmt.Errorf("exdate mode: %w", err)
 		}
+		if _, err := store.ParseRestoreMode(cfg.RestoreMode); err != nil {
+			return nil, fmt.Errorf("restore mode: %w", err)
+		}
+		if _, err := store.ParsePollFormat(cfg.PollFormat); err != nil {
+			return nil, fmt.Errorf("poll format: %w", err)
+		}
 		if _, err := store.ParsePollEvents(cfg.PollEvents); err != nil {
 			return nil, fmt.Errorf("poll events: %w", err)
+		}
+		if _, err := store.ParsePendingActions(cfg.PendingActions); err != nil {
+			return nil, fmt.Errorf("pending actions: %w", err)
 		}
 	}
 	if cfg.Fixtures != nil && cfg.Mode == ModeStateless {
@@ -320,7 +375,7 @@ func NewServer(cfg Config) (*Server, error) {
 			return nil, ErrFixtureEffectStateless
 		}
 		if cfg.Fixtures.UsesLogin() {
-			log.Printf("mock-epp-server: warning: fixtures with match.login never match in stateless mode (no session)")
+			logf("mock-epp-server: warning: fixtures with match.login never match in stateless mode (no session)")
 		}
 	}
 	nowFn := cfg.nowFn
@@ -331,8 +386,14 @@ func NewServer(cfg Config) (*Server, error) {
 	if start.IsZero() {
 		start = nowFn().Truncate(time.Second)
 	}
-	s := &Server{cfg: cfg, conns: make(map[net.Conn]struct{}), auth: newAuthStore(cfg.Auth),
+	prof = prof.WithLogf(logf)
+	s := &Server{logf: logf, cfg: cfg, conns: make(map[net.Conn]*connRec), sessCounts: map[string]*sessionCounters{}, auth: newAuthStore(cfg.Auth),
 		fixtures: cfg.Fixtures, fxCounts: fixture.NewCounters(), prof: prof, metrics: metrics.New(cfg.Version)}
+	if cfg.ValidateResponses || cfg.ResponseCheckHook != nil || cfg.ValidateRequests == ValidateWarn || cfg.ValidateRequests == ValidateReject {
+		s.metrics.EnableXSD()
+	}
+	fp := cfg.Profile
+	s.faultProf.Store(&fp)
 	s.profileNotes = append(s.profileNotes, mergeNotes...)
 	d := prof.Defaults()
 	if d.TransferImmediate {
@@ -347,6 +408,14 @@ func NewServer(cfg Config) (*Server, error) {
 		s.authInfoTTL, s.authInfoTTLReason = d.AuthInfoTTL, d.AuthInfoTTLReason
 		s.profileNotes = append(s.profileNotes, fmt.Sprintf("profile=%s: set auth-info-ttl=%s (profile default)", prof.Name(), d.AuthInfoTTL))
 	}
+	if cfg.LifecycleDefaults {
+		if ttl, reason, owner, label, ok := lifecycleTTL(layers); ok {
+			s.authInfoTTL, s.authInfoTTLReason = ttl, reason
+			applied["auth-info-ttl"] = label
+			s.profileNotes = append(s.profileNotes, fmt.Sprintf("profile=%s: set auth-info-ttl=%s (lifecycle-defaults)", owner, ttl))
+		}
+		s.lifecycleSources = buildLifecycleSources(cfg, s.authInfoTTL, applied)
+	}
 	if cfg.ClockMode == ClockRunning {
 		s.clock = simtime.NewRunning(start, nowFn)
 	} else {
@@ -354,7 +423,7 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	s.clockStart = s.clock.Now()
 	if cfg.Replay != nil {
-		res, err := replay.Compile(cfg.Replay, replay.Options{ClockStart: s.clockStart, Warn: func(m string) { log.Printf("mock-epp-server: %s", m) }})
+		res, err := replay.Compile(cfg.Replay, replay.Options{ClockStart: s.clockStart, Warn: func(m string) { logf("mock-epp-server: %s", m) }})
 		if err != nil {
 			return nil, fmt.Errorf("%w", err)
 		}
@@ -396,20 +465,24 @@ func (s *Server) track(conn net.Conn) bool {
 	if s.closing {
 		return false
 	}
-	s.conns[conn] = struct{}{}
+	s.conns[conn] = &connRec{conn: conn}
 	return true
 }
 
 func (s *Server) untrack(conn net.Conn) {
 	s.mu.Lock()
+	if rec := s.conns[conn]; rec != nil {
+		s.finishRecLocked(rec)
+	}
 	delete(s.conns, conn)
 	s.mu.Unlock()
 }
 
 // closeConnsLocked closes every tracked connection without latching shutdown (Reset uses this); caller holds s.mu.
 func (s *Server) closeConnsLocked() {
-	for c := range s.conns {
-		_ = c.Close() //nolint:errcheck // best-effort close, see CONVENTIONS.md §3
+	for c, rec := range s.conns {
+		s.finishRecLocked(rec) // counters final before Reset returns
+		_ = c.Close()          //nolint:errcheck // best-effort close, see CONVENTIONS.md §3
 	}
 }
 
@@ -431,7 +504,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		defer close(watcherDone)
 		select {
 		case <-ctx.Done():
-			log.Printf("mock-epp-server: shutting down")
+			s.logf("mock-epp-server: shutting down")
 		case <-stop:
 		}
 		_ = ln.Close() //nolint:errcheck // best-effort close; unblocks Accept so the accept loop can exit
@@ -454,14 +527,14 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 				serveErr = err
 				break
 			}
-			log.Printf("mock-epp-server: accept error: %v", err)
+			s.logf("mock-epp-server: accept error: %v", err)
 			continue
 		}
 		if sem != nil {
 			select {
 			case sem <- struct{}{}:
 			default:
-				log.Printf("mock-epp-server: refusing connection from %s: max sessions (%d) reached", conn.RemoteAddr(), s.cfg.Limits.MaxSessions)
+				s.logf("mock-epp-server: refusing connection from %s: max sessions (%d) reached", conn.RemoteAddr(), s.cfg.Limits.MaxSessions)
 				_ = conn.Close() //nolint:errcheck // refusing over-limit connection before the greeting
 				continue
 			}
@@ -506,3 +579,47 @@ const (
 
 // ReplaySummary returns the one-line replay startup summary, or "" without replay.
 func (s *Server) ReplaySummary() string { return s.replaySummary }
+
+// FaultProfile returns a copy of the fault profile new connections will use.
+func (s *Server) FaultProfile() fault.FaultProfile { return *s.faultProf.Load() }
+
+// SetFaultProfile validates p and swaps it in atomically. Only connections accepted afterwards use it;
+// open connections keep the engine they started with. On error the stored profile is unchanged.
+func (s *Server) SetFaultProfile(p fault.FaultProfile) error {
+	if err := p.ParseDurations(); err != nil {
+		return fmt.Errorf("fault profile: %w", err)
+	}
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("fault profile: %w", err)
+	}
+	s.faultProf.Store(&p)
+	return nil
+}
+
+// ClearFaultProfile removes all faults for connections accepted afterwards.
+func (s *Server) ClearFaultProfile() { s.faultProf.Store(&fault.FaultProfile{}) }
+
+// ValidateMode selects request schema validation: "off" (default), "warn" or "reject".
+type ValidateMode string
+
+const (
+	// ValidateOff disables request schema validation.
+	ValidateOff ValidateMode = "off"
+	// ValidateWarn logs and counts schema-invalid requests but still serves them.
+	ValidateWarn ValidateMode = "warn"
+	// ValidateReject answers a schema-invalid request with 2001.
+	ValidateReject ValidateMode = "reject"
+)
+
+// ParseValidateMode parses a request validation mode; the empty string means off.
+func ParseValidateMode(s string) (ValidateMode, error) {
+	switch ValidateMode(strings.TrimSpace(s)) {
+	case "", ValidateOff:
+		return ValidateOff, nil
+	case ValidateWarn:
+		return ValidateWarn, nil
+	case ValidateReject:
+		return ValidateReject, nil
+	}
+	return "", fmt.Errorf("unknown mode %q (want off, warn or reject)", s)
+}

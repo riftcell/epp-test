@@ -1,0 +1,150 @@
+  -add-grace duration
+    	addPeriod length with --grace; 0 = 5d; default from $EPP_MOCK_ADD_GRACE, else 0
+  -addr string
+    	TCP address to listen on (host:port); default from $EPP_MOCK_ADDR, else 127.0.0.1:7700 (default "127.0.0.1:7700")
+  -admin-addr string
+    	opt-in HTTP admin listener (host:port), e.g. 127.0.0.1:8700; unset = no listener; non-loopback needs --admin-token; default from $EPP_MOCK_ADMIN_ADDR
+  -admin-token string
+    	bearer token for the admin listener (prefer $EPP_MOCK_ADMIN_TOKEN: flags are visible in process lists)
+  -allow-nonloopback-proxy
+    	allow the recording proxy to listen on a non-loopback address (needed in Docker); default from $EPP_MOCK_ALLOW_NONLOOPBACK_PROXY, else false
+  -auth string
+    	any|strict; strict accepts only configured clID/password pairs (2200 otherwise); default from $EPP_MOCK_AUTH, else any (default "any")
+  -auth-file string
+    	YAML file of users (users: [{id, password}]) for -auth strict; default from $EPP_MOCK_AUTH_FILE
+  -autorenew-grace duration
+    	autoRenewPeriod length with --grace; 0 = 45d; default from $EPP_MOCK_AUTORENEW_GRACE, else 0
+  -ca-file string
+    	write the generated CA certificate PEM to this path (0644) so clients can verify the server; default from $EPP_MOCK_CA_FILE
+  -clock string
+    	frozen|running; running makes the virtual clock follow real time from --clock-start; default from $EPP_MOCK_CLOCK, else frozen (default "frozen")
+  -clock-start string
+    	RFC 3339 start of the virtual clock (frozen or running), e.g. 2026-01-15T10:00:00Z; default from $EPP_MOCK_CLOCK_START, else real time at startup
+  -connect-delay string
+    	sleep before TLS greeting (e.g. 2s, 500ms) [D-05]
+  -contact-cleanup-interval duration
+    	delete unreferenced contacts each time the virtual clock crosses a multiple of this interval from the clock start (poll class contact_cleanup notifies sponsors); none or 0 = off; default from $EPP_MOCK_CONTACT_CLEANUP_INTERVAL, else off
+  -contact-transfer
+    	enable contact transfer commands; default from $EPP_MOCK_CONTACT_TRANSFER, else false
+  -delete-grace duration
+    	keep deleted domains in pendingDelete for this long on the virtual clock (delete answers 1001); 0 deletes immediately; default from $EPP_MOCK_DELETE_GRACE, else 0
+  -disconnect-after int
+    	close after N operations, 0=disabled [D-04]
+  -exdate-mode string
+    	expiry behaviour at exDate: off|autorenew|expire; default from $EPP_MOCK_EXDATE_MODE, else off
+  -fault-mismatch string
+    	op substring for mismatch response (e.g. domain:create) [D-08]
+  -fault-profile string
+    	path to YAML fault profile for fault injection (flags override YAML values); not the registry --profile
+  -fault-profile-yaml string
+    	inline fault profile YAML or base64; mutually exclusive with -fault-profile; default from $EPP_MOCK_FAULT_PROFILE_YAML
+  -fixtures string
+    	YAML response fixture file layered ahead of the stateful core (fault -> fixture -> replay -> profile -> core); validate with 'mock-epp-server fixtures lint <file>'; default from $EPP_MOCK_FIXTURES
+  -grace
+    	RFC 3915 grace statuses (addPeriod, renewPeriod, autoRenewPeriod, transferPeriod); needs --rgp; not --delete-grace; default from $EPP_MOCK_GRACE, else false
+  -host-attr
+    	accept inline nameservers (domain:hostAttr, RFC 5731) on domain create and update; --lifecycle-defaults turns it on for nicat and internetx; without it hostAttr answers 2102; default from $EPP_MOCK_HOST_ATTR, else false
+  -idle-timeout duration
+    	close a connection after this long without a complete frame; 0 disables; default from $EPP_MOCK_IDLE_TIMEOUT, else 5m (default 5m0s)
+  -lifecycle-defaults
+    	apply the built-in lifecycle default set of --profile (nicat, internetx, eurid): grace windows, transfer settings, expiry mode, authInfo validity; explicit flags and env vars win; needs a built-in profile and --mode=stateful; default from $EPP_MOCK_LIFECYCLE_DEFAULTS, else false
+  -login-fail-count int
+    	login failures before allow in flap mode [D-03]
+  -login-mode string
+    	login fault: always|flap|hang|disconnect [D-03]
+  -malformed-frame string
+    	length_overflow|length_huge|zero_length|short_header|truncate_close|invalid_xml|garbage [D-07]
+  -max-check-names int
+    	maximum names per check command; more get result 2306; default from $EPP_MOCK_MAX_CHECK_NAMES, else 100 (default 100)
+  -max-ds-records int
+    	maximum secDNS DS records per domain; more get result 2306; default from $EPP_MOCK_MAX_DS_RECORDS, else 8 (default 8)
+  -max-frame int
+    	maximum frame payload in bytes; larger frames are logged and the connection closed; default from $EPP_MOCK_MAX_FRAME, else 1048576 (default 1048576)
+  -max-objects int
+    	maximum stored objects per registry (domains + contacts + hosts); more get 2400; default from $EPP_MOCK_MAX_OBJECTS, else 100000 (default 100000)
+  -max-queue int
+    	maximum messages per registrar poll queue; new messages are dropped and logged when full; default from $EPP_MOCK_MAX_QUEUE, else 10000 (default 10000)
+  -max-sessions int
+    	maximum concurrent connections; extra connections are logged and closed before the greeting; default from $EPP_MOCK_MAX_SESSIONS, else 256 (default 256)
+  -mode string
+    	stateful|stateless; stateless restores v1.2.2 always-succeeds behaviour; default from $EPP_MOCK_MODE, else stateful (default "stateful")
+  -pending-actions string
+    	comma list of commands that become pending actions awaiting registry approval: create,renew,transfer,update or all; default from $EPP_MOCK_PENDING_ACTIONS, else none
+  -poll-event-pandata
+    	attach domain:panData to the registry_lock, registry_unlock, suspend and reinstate poll messages (never contact_cleanup); default from $EPP_MOCK_POLL_EVENT_PANDATA, else false
+  -poll-events string
+    	comma list of server-initiated poll message classes: purge,expiry,autorenew,restore,status,registry_lock,registry_unlock,suspend,reinstate,contact_cleanup or all; default from $EPP_MOCK_POLL_EVENTS, else none
+  -poll-format string
+    	poll message format: generic (default) or profile (registry-specific payloads); default from $EPP_MOCK_POLL_FORMAT, else generic
+  -poll-piggyback
+    	add <msgQ count id/> to every logged-in response while the poll queue is non-empty; default from $EPP_MOCK_POLL_PIGGYBACK, else false
+  -profile string
+    	registry profile: generic|nicat|internetx|eurid; named profiles are modelled on public registry documentation (documentation-based, not OT&E-verified) and need --mode=stateful; not the same as -fault-profile (fault injection); default from $EPP_MOCK_PROFILE, else generic (default "generic")
+  -profile-file string
+    	path to a user registry profile YAML (data only; base: inherits a built-in profile); unverified; mutually exclusive with --profile; stateful only; default from $EPP_MOCK_PROFILE_FILE
+  -quarantine duration
+    	EURid-style quarantine after a delete or expiry: the domain is frozen, restorable by renew and purged after this long (poll class quarantine_purge notifies the sponsor); none or 0 = off; cannot be combined with --rgp or --delete-grace; default from $EPP_MOCK_QUARANTINE, else off
+  -rand-seed string
+    	unsigned integer seed for generated authInfo; default from $EPP_MOCK_RAND_SEED, else random (logged)
+  -record string
+    	write a redacted recording (0600, must not exist) of every exchange this mock serves (self-tap); with --upstream it records the proxy session instead; default from $EPP_MOCK_RECORD
+  -redact string
+    	redaction level for --record: strict|names|none; none stores credentials and personal data unredacted; default from $EPP_MOCK_REDACT, else strict (default "strict")
+  -renew-grace duration
+    	renewPeriod length with --grace; 0 = 5d; default from $EPP_MOCK_RENEW_GRACE, else 0
+  -replay string
+    	Phase 16 recording to replay as response fixtures after --fixtures (fault -> fixtures -> replay -> profile -> core); create one with 'mock-epp-server recording import'; default from $EPP_MOCK_REPLAY
+  -replay-strict
+    	answer commands with no (or no more) recorded response with 2400 instead of falling through; needs --replay; default from $EPP_MOCK_REPLAY_STRICT, else false
+  -response-delay string
+    	global response delay: a duration (100ms) or a range (50ms-500ms, drawn per response; seeded by -rand-seed) [D-06]
+  -restore-mode string
+    	rgp:restore flow: report (request then report, two-step) or request (op=request restores at once, no report step); default from $EPP_MOCK_RESTORE_MODE, else report
+  -rgp
+    	enable the RFC 3915 redemption grace period: delete answers 1001 and the domain enters redemptionPeriod, restorable with rgp:restore; wins over --delete-grace; default from $EPP_MOCK_RGP, else false
+  -rgp-pending-delete duration
+    	RGP pendingDelete length after the redemptionPeriod; default from $EPP_MOCK_RGP_PENDING_DELETE, else 120h (5 days) (default 120h0m0s)
+  -rgp-pending-restore duration
+    	window for the restore report after a restore request; default from $EPP_MOCK_RGP_PENDING_RESTORE, else 168h (7 days) (default 168h0m0s)
+  -rgp-redemption duration
+    	RGP redemptionPeriod length on the virtual clock; default from $EPP_MOCK_RGP_REDEMPTION, else 720h (30 days) (default 720h0m0s)
+  -san string
+    	comma-separated extra cert SANs (hostnames or IPs), e.g. a Docker Compose service name (default from $EPP_MOCK_SAN)
+  -seed string
+    	YAML seed file loaded into the registry at startup and restored by reset; default from $EPP_MOCK_SEED
+  -seed-yaml string
+    	inline seed YAML or base64 (same schema as -seed); mutually exclusive with -seed; default from $EPP_MOCK_SEED_YAML
+  -split-writes string
+    	write each response in chunks: <bytes>[,<delay>], e.g. 5,10ms; default from $EPP_MOCK_SPLIT_WRITES
+  -state-scope string
+    	global|registrar|connection; registry sharing across connections; default from $EPP_MOCK_STATE_SCOPE, else global (default "global")
+  -strict-services
+    	reject undeclared object (2307) and extension (2103) namespaces; default from $EPP_MOCK_STRICT_SERVICES, else false
+  -tls-cert string
+    	PEM server certificate file instead of a generated CA-signed one; needs -tls-key; default from $EPP_MOCK_TLS_CERT
+  -tls-key string
+    	PEM private key file for -tls-cert; default from $EPP_MOCK_TLS_KEY
+  -transfer-grace duration
+    	transferPeriod length with --grace; 0 = 5d; default from $EPP_MOCK_TRANSFER_GRACE, else 0
+  -transfer-lock duration
+    	reject transfer requests this long after create/transfer; 0 = off; default from $EPP_MOCK_TRANSFER_LOCK, else 0
+  -transfer-window duration
+    	auto-approve pending domain transfers after this long on the virtual clock; 0 disables; default from $EPP_MOCK_TRANSFER_WINDOW, else 15s (default 15s)
+  -upstream string
+    	run as a recording proxy to this fixed host:port (verified TLS); needs --record; binds to loopback unless --allow-nonloopback-proxy; default from $EPP_MOCK_UPSTREAM
+  -upstream-ca string
+    	PEM CA bundle for verifying the upstream; default from $EPP_MOCK_UPSTREAM_CA, else system roots
+  -upstream-cert string
+    	PEM client certificate file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_CERT
+  -upstream-key string
+    	PEM client key file for upstream mutual TLS (mount it; never bake it into an image); default from $EPP_MOCK_UPSTREAM_KEY
+  -validate-requests string
+    	check every request against the embedded EPP schemas: off, warn (log and count) or reject (answer 2001); default from $EPP_MOCK_VALIDATE_REQUESTS, else off (default "off")
+  -validate-responses
+    	check every generated response against the embedded EPP schemas; failures are logged and counted, wire bytes never change; default from $EPP_MOCK_VALIDATE_RESPONSES, else false
+  -validate-responses-include-replay
+    	also check replayed and fixture responses; needs --validate-responses; default from $EPP_MOCK_VALIDATE_RESPONSES_INCLUDE_REPLAY, else false
+  -version
+    	print the version (mock-epp-server <version>) and exit
+  -xsd-dir string
+    	load every *.xsd in this directory as extra schemas for --validate-responses and --validate-requests; a file whose targetNamespace matches a bundled schema replaces it; an unloadable schema exits 2; default from $EPP_MOCK_XSD_DIR, else none

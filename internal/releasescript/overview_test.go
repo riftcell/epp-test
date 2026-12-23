@@ -287,3 +287,44 @@ func TestOverviewHTTPErrors(t *testing.T) {
 		assert.Contains(t, errOut, "404")
 	})
 }
+
+func ovSyncPatchPath(t *testing.T, patchURL *string) string {
+	t.Helper()
+	e := ovSetup(t, ovDoc("hello\n"))
+	e.remote(t, "old")
+	shim := strings.Replace(ovCurlShim, "n=$(wc", "if [ \"$method\" = PATCH ]; then cat \"$OV_RESP_DIR/GET_after\" > \"$OV_RESP_DIR/GET_repo\"; fi\nn=$(wc", 1)
+	require.NoError(t, os.WriteFile(filepath.Join(e.dir, "fakebin", "curl"), []byte(shim), 0o755))
+	b, _ := json.Marshal(map[string]string{"full_description": "hello"})
+	e.resp(t, "GET_after", string(b), "")
+	if patchURL != nil {
+		e.env = append(e.env, "DOCKERHUB_PATCH_URL="+*patchURL)
+	}
+	_, errOut, code := e.run(t, true, "sync", "--repo", "riftcell/epp-mock", "--file", e.file)
+	require.Equal(t, 0, code, errOut)
+	calls := e.calls(t)
+	require.Len(t, calls, 4, strings.Join(calls, "\n"))
+	assert.Contains(t, calls[1], "GET")
+	assert.Contains(t, calls[1], "/v2/repositories/riftcell/epp-mock/")
+	assert.Contains(t, calls[3], "/v2/repositories/riftcell/epp-mock/")
+	return calls[2]
+}
+
+func TestOverviewPatchURLOverride(t *testing.T) {
+	u := "http://hub.invalid/v2/namespaces/riftcell/repositories/epp-mock"
+	c := ovSyncPatchPath(t, &u)
+	assert.Contains(t, c, "PATCH")
+	assert.Contains(t, c, u)
+	assert.NotContains(t, c, "/v2/repositories/")
+}
+
+func TestOverviewPatchURLDefault(t *testing.T) {
+	c := ovSyncPatchPath(t, nil)
+	assert.Contains(t, c, "PATCH")
+	assert.Contains(t, c, "http://hub.invalid/v2/repositories/riftcell/epp-mock/")
+}
+
+func TestOverviewPatchURLEmptyIsUnset(t *testing.T) {
+	empty := ""
+	c := ovSyncPatchPath(t, &empty)
+	assert.Contains(t, c, "http://hub.invalid/v2/repositories/riftcell/epp-mock/")
+}

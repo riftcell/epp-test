@@ -1,0 +1,5 @@
+# Byte caps for the release binaries (CGO_ENABLED=0, -ldflags="-s -w", linux/amd64, toolchain from go.mod). Raise only in a reviewed change, with the measured size in the commit message.
+# measured 20308130 bytes with go1.27.5 on 2026-12-23 (was 19042466 before the XSD validator; 19976352 on the same toolchain before it was wired in)
+mock-epp-server=22340000
+# measured 7315618 bytes with go1.26.12 on 2026-12-23 (was 5439650 before the stateful RRI mock: net/http, yaml and internal/rrisim added)
+mock-rri-server=8048000

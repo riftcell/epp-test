@@ -44,6 +44,21 @@ type DomainTransferRequest struct {
 	Op string `mapstructure:"op"`
 	// AuthInfo is the authorization code, required for "request" operations.
 	AuthInfo string `mapstructure:"auth_info"`
+	// AuthInfoExpire is the optional expiry date (YYYY-MM-DD or YYYYMMDD) of an
+	// RRI AuthInfo1 code. Empty keeps the adapter default (now + 5 days).
+	AuthInfoExpire string `mapstructure:"auth_info_expire"`
+	// Disconnect asks RRI TRANSIT to disconnect the domain. Ignored by other registrars.
+	Disconnect bool `mapstructure:"disconnect"`
+	// Holders lists the holder handles of the gaining RegAcc (RRI chprov).
+	Holders []string `mapstructure:"holders"`
+	// GeneralRequest is the general request contact handle (RRI chprov).
+	GeneralRequest string `mapstructure:"general_request"`
+	// AbuseContact is the abuse contact handle (RRI chprov).
+	AbuseContact string `mapstructure:"abuse_contact"`
+	// Nameservers lists the name server host names (RRI chprov, no glue).
+	Nameservers []string `mapstructure:"nameservers"`
+	// Dnskeys lists DNSKEY records sent with an RRI chprov.
+	Dnskeys []string `mapstructure:"dnskeys"`
 	// Extensions holds registrar-specific extension parameters.
 	Extensions map[string]any `mapstructure:"extensions"`
 }

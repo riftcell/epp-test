@@ -26,14 +26,17 @@ import (
 //
 // Excluded: denic_rri.yaml. RRI is a separate text-based protocol and has no stateful sim (D-21).
 
-// newSimAdapter connects a GenericEPPAdapter (name "internetx", user "u") to sim over mutual TLS and logs in.
+// simTestPW is a test-only password that satisfies the schema's pwType (6 to 16 characters).
+const simTestPW = "test-pw-1"
+
+// newSimAdapter connects a GenericEPPAdapter (name "internetx", user "usr") to sim over mutual TLS and logs in.
 func newSimAdapter(t *testing.T, sim *epp_mock.SimServer) *epp.GenericEPPAdapter {
 	t.Helper()
 	return newSimAdapterExt(t, sim, nil)
 }
 
 // newSimAdapterExt is newSimAdapter with the given extension URIs opted in at login (RegistrarConfig.Extensions).
-func newSimAdapterExt(t *testing.T, sim *epp_mock.SimServer, exts []string) *epp.GenericEPPAdapter {
+func newSimAdapterExt(t *testing.T, sim *epp_mock.SimServer, exts []string, opts ...epp.Option) *epp.GenericEPPAdapter {
 	t.Helper()
 
 	clientCert, err := epp_mock.GenerateClientCert(sim.CAKey, sim.CACert)
@@ -50,8 +53,8 @@ func newSimAdapterExt(t *testing.T, sim *epp_mock.SimServer, exts []string) *epp
 	port, err := strconv.Atoi(portStr)
 	require.NoError(t, err)
 
-	cfg := config.RegistrarConfig{Host: host, Port: port, Username: "u", Password: "p", Extensions: exts}
-	adapter, err := epp.NewGenericEPPAdapter("internetx", cfg, epp.WithTLSConfig(tlsCfg))
+	cfg := config.RegistrarConfig{Host: host, Port: port, Username: "usr", Password: simTestPW, Extensions: exts}
+	adapter, err := epp.NewGenericEPPAdapter("internetx", cfg, append([]epp.Option{epp.WithTLSConfig(tlsCfg)}, opts...)...)
 	require.NoError(t, err, "NewGenericEPPAdapter")
 	t.Cleanup(func() { _ = adapter.Close() })
 
@@ -62,7 +65,7 @@ func newSimAdapterExt(t *testing.T, sim *epp_mock.SimServer, exts []string) *epp
 const seedHostParent = `
 contacts:
   - id: conf-reg
-    clID: u
+    clID: usr
     postalInfo:
       - type: int
         name: Conf Reg
@@ -72,7 +75,7 @@ contacts:
     email: reg@example.test
 domains:
   - name: conformance.example
-    clID: u
+    clID: usr
     registrant: conf-reg
     authInfo: seedAuth1
 `
@@ -80,7 +83,7 @@ domains:
 const seedRegistrant = `
 contacts:
   - id: conf-reg
-    clID: u
+    clID: usr
     postalInfo:
       - type: int
         name: Conf Reg
@@ -110,33 +113,39 @@ domains:
 
 const seedTwoMessages = `
 messages:
-  - clID: u
+  - clID: usr
     qDate: "-1d"
     msg: Conformance message 1
-  - clID: u
+  - clID: usr
     qDate: "-1d"
     msg: Conformance message 2
 `
 
+// simRow is one non-RRI conformance scenario with the sim state it needs.
+type simRow struct {
+	file    string
+	seed    string
+	enqueue []string
+	ext     bool // opt in to secDNS-1.1 and rgp-1.0
+	rgp     bool // sim runs the RFC 3915 redemption grace period
+}
+
+var simRows = []simRow{
+	{file: "domain_lifecycle.yaml"},
+	{file: "contact_lifecycle.yaml"},
+	{file: "host_lifecycle.yaml", seed: seedHostParent},
+	{file: "poll_lifecycle.yaml", enqueue: []string{"Conformance message 1", "Conformance message 2"}},
+	{file: "negative_tests.yaml", seed: seedNegative},
+	{file: "secdns_lifecycle.yaml", ext: true},
+	{file: "rgp_restore.yaml", seed: seedRegistrant, ext: true, rgp: true},
+}
+
 func TestSimConformance(t *testing.T) {
-	rows := []struct {
-		file    string
-		seed    string
-		enqueue []string
-		ext     bool // opt in to secDNS-1.1 and rgp-1.0
-		rgp     bool // sim runs the RFC 3915 redemption grace period
-	}{
-		{file: "domain_lifecycle.yaml"},
-		{file: "contact_lifecycle.yaml"},
-		{file: "host_lifecycle.yaml", seed: seedHostParent},
-		{file: "poll_lifecycle.yaml", enqueue: []string{"Conformance message 1", "Conformance message 2"}},
-		{file: "negative_tests.yaml", seed: seedNegative},
-		{file: "secdns_lifecycle.yaml", ext: true},
-		{file: "rgp_restore.yaml", seed: seedRegistrant, ext: true, rgp: true},
-	}
+	rows := simRows
 	for _, row := range rows {
 		t.Run(row.file, func(t *testing.T) {
-			var opts []epp_mock.SimOption
+			// XSD-03: every response the mock generates must be schema-valid; a failure is a mock bug, never skipped.
+			opts := []epp_mock.SimOption{epp_mock.WithValidateResponses(t)}
 			if row.seed != "" {
 				opts = append(opts, epp_mock.WithSeedYAML([]byte(row.seed)))
 			}
@@ -145,7 +154,7 @@ func TestSimConformance(t *testing.T) {
 			}
 			sim := epp_mock.NewSimServer(t, opts...)
 			for _, m := range row.enqueue {
-				_, err := sim.Enqueue("u", m)
+				_, err := sim.Enqueue("usr", m)
 				require.NoError(t, err)
 			}
 			var exts []string
@@ -168,7 +177,7 @@ func TestSimConformance(t *testing.T) {
 // TestSimConformanceResetBetweenScenarios reuses one SimServer for two runs of poll_lifecycle. The scenario drains
 // the queue, so the second run only passes because Reset restored the seeded messages.
 func TestSimConformanceResetBetweenScenarios(t *testing.T) {
-	sim := epp_mock.NewSimServer(t, epp_mock.WithSeedYAML([]byte(seedTwoMessages)))
+	sim := epp_mock.NewSimServer(t, epp_mock.WithValidateResponses(t), epp_mock.WithSeedYAML([]byte(seedTwoMessages)))
 	opts := runner.Options{NoRunIDPrefix: true, ResultName: "poll_lifecycle (sim, reset)"}
 
 	runner.RunScenarioWithOptions(t, "poll_lifecycle.yaml", newSimAdapter(t, sim), opts)
@@ -181,7 +190,7 @@ func TestSimConformanceResetBetweenScenarios(t *testing.T) {
 // TestSimFaultTolerance mirrors TestFaultTolerance: a malformed frame from the sim must make the adapter return an
 // error, never panic. The fault fires on the first post-login response.
 func TestSimFaultTolerance(t *testing.T) {
-	sim := epp_mock.NewSimServer(t, epp_mock.WithFaultProfile(fault.FaultProfile{MalformedFrame: "length_overflow"}))
+	sim := epp_mock.NewSimServer(t, epp_mock.WithValidateResponses(t), epp_mock.WithFaultProfile(fault.FaultProfile{MalformedFrame: "length_overflow"}))
 	adapter := newSimAdapter(t, sim)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
