@@ -177,6 +177,9 @@ The v1.5.0 pipeline was proven on a release candidate before the stable tag:
 - `services-smoke.yml` on `riftcell/epp-mock:v1.5.0-rc.1` passed (https://github.com/riftcell/epp-test/actions/runs/51445604638): the documented GitHub Actions `services:` block starts both mocks healthy without `--health-cmd`, serves the EPP greeting over TLS, and EPP and RRI login/logout work.
 - `make verify-release VERSION=1.5.0-rc.1` passed from outside GitHub.
 - The overview write with the Read & Write token was proven by `gh workflow run release.yml --ref v1.5.0-rc.1 -f overview_write=true` (https://github.com/riftcell/epp-test/actions/runs/51446169740).
+- Stable `v1.5.0` ran fully green (https://github.com/riftcell/epp-test/actions/runs/51449619530): image and `latest` on the same digest, GitHub release, overview already in sync. `module-tag` succeeded with the notice "Skipping module tag testcontainers/eppmock/v0.4.0: testcontainers/eppmock/go.mod still has a replace", as the two-step flow intends.
+- The follow-up PR dropped the replace (eppmock now requires the published root `v1.5.0`), and `gh workflow run eppmock-tag.yml --ref main` tagged `testcontainers/eppmock/v0.4.0` on its merge commit (https://github.com/riftcell/epp-test/actions/runs/51452210468).
+- `make verify-release VERSION=1.5.0` then passed all seven checks from outside GitHub, including `module-proxy` with the consumer build and `overview`.
 
 ## What CI does not do
 
