@@ -2,7 +2,7 @@
 
 Full notes for each release are in docs/release-notes/. Releases before v1.3.0 are described on the GitHub releases page.
 
-## Unreleased (v1.5.0)
+## v1.5.0 - 2026-12-23
 
 Release notes: [docs/release-notes/v1.5.0.md](docs/release-notes/v1.5.0.md)
 
@@ -126,6 +126,7 @@ None of these is reverted; every other v1.5 option is off by default, see the op
 - eppmock admin helper errors are now prefixed `eppmock: admin METHOD PATH: status N: ...`.
 - eppmock: the new fault, seed and TLS options and the `Faults`, `SetFaults`, `ClearFaults` and CA helpers need image 1.5.0 or newer.
 - Release workflow: the Docker Hub overview PATCH URL can be overridden with the repository variable `DOCKERHUB_PATCH_URL`; the default is unchanged.
+- Release docs: the Docker Hub release token needs only the Read & Write scope. On v1.5.0-rc.1 it published the image and wrote the overview through the default PATCH URL; RELEASING.md documents the minimum scope.
 - The module now declares go 1.26.0 with toolchain go1.26.12, so consumers on any Go 1.26 release can import the in-process simulator without a toolchain upgrade.
 - The exported `XMLName` fields in `pkg/epp/xml` now have the type of an internal XML package instead of `github.com/nbio/xml.Name`. This is technically a breaking change but practically invisible: the fields were never set by callers and field access is unchanged.
 - `github.com/nbio/xml` is no longer a dependency; its source is carried in `internal/xmlns` with LICENSE and an UPSTREAM record. Marshalled bytes are unchanged.

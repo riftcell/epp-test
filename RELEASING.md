@@ -28,7 +28,7 @@ CI never needs registry credentials; only the `publish`, `promote` and `overview
        gh api -X POST repos/<owner>/<repo>/environments/release/deployment-branch-policies -f name='v*' -f type=tag
 
    Use `-F` (typed) so the two booleans are sent as booleans. Create the environment before setting its secrets; `gh secret set --env` fails with 404 otherwise. Do not add required reviewers: the tag push is the approval.
-2. Create a Docker Hub personal access token (a user PAT, not an organization token). The user must be an admin of the Docker Hub repository. Use scope Read, Write, Delete: it is proven to work for publish, promote and the overview write (see "Live proof" below); Read & Write alone is untested.
+2. Create a Docker Hub personal access token (a user PAT, not an organization token). The user must be an admin of the Docker Hub repository. Scope Read & Write is enough: it is the minimum, proven for publish and the overview write (see "Docker Hub token scope" below).
 3. Store the credentials as secrets of the `release` environment:
 
        gh secret set DOCKERHUB_USERNAME --env release
@@ -117,6 +117,23 @@ The source is `docs/dockerhub.md`. Its first line is a paste marker and is not p
 
 The write endpoint is not in Docker's published API spec (de facto `PATCH /v2/repositories/<repo>/` after `POST /v2/auth/token`), so confirm it in the dry run below. Pasting the file into the Docker Hub UI remains a last-resort workaround only.
 
+## Docker Hub token scope
+
+The `DOCKERHUB_TOKEN` secret of the `release` environment needs the **Read & Write** scope; no broader scope and no separate overview token is needed. The release workflow uses this one token for everything it writes to Docker Hub: publish (push the version tag), promote (move `latest`, also a push) and the overview sync.
+
+Proven on `v1.5.0-rc.1`:
+
+- The tag-triggered run published the rc image with the Read & Write token.
+- `gh workflow run release.yml --ref v1.5.0-rc.1 -f overview_write=true` synced the live overview on the first attempt (`overview synced and read back`), and an unauthenticated `scripts/dockerhub-overview.sh readback --strict` matched afterwards.
+- The default PATCH URL `$DOCKERHUB_API/v2/repositories/<namespace>/<name>/` worked, so the `DOCKERHUB_PATCH_URL` repository variable stays unset.
+
+If a future overview sync fails, the status code says which knob to turn:
+
+- 403: the overview needs a broader scope (Read, Write, Delete). Raise the token's scope, or add a dedicated overview token.
+- 404 or 405: the legacy URL has moved. Set the namespace form and re-dispatch:
+
+      gh variable set DOCKERHUB_PATCH_URL --body https://hub.docker.com/v2/namespaces/<namespace>/repositories/<name>
+
 ## Nightly job
 
 `.github/workflows/nightly.yml` runs weekly on Monday (cron `17 5 * * 1`), after each successful Release run, and on manual dispatch. A scheduled run is skipped (green) when there are no commits on `main` and no new tags in the last 7 days (`scripts/nightly-gate.sh`). It tests the newest stable tag (never an rc): it asserts `:latest` has the same digest as the tag, the manifest has amd64 and arm64, runs the version and label checks, smoke tests in both modes and the eppmock Testcontainers tests. The only secret is the optional read-only pull token.
@@ -149,8 +166,17 @@ The pipeline was proven live before the stable v1.4.0 tag:
 - `v1.4.0-rc.1` failed in `publish` before anything was pushed: `setup-qemu` pulled from Docker Hub anonymously before the login step, and anonymous pulls from shared runner IPs are refused. Fixed by logging in first in every job (guarded by `TestReleaseLoginBeforeDockerHubPulls`). The rc.1 tag was left in place.
 - `v1.4.0-rc.2` ran fully green: image with linux/amd64 and linux/arm64, `latest` unchanged, no `testcontainers/eppmock/v0.3.0` tag, GitHub prerelease created, overview read back only. `make verify-release VERSION=1.4.0-rc.2` passed from outside GitHub.
 - The overview write was proven by manual dispatch: `gh workflow run release.yml --ref v1.4.0-rc.2 -f overview_write=true` synced the live overview to `docs/dockerhub.md`.
-- Minimum PAT scope: Read, Write, Delete (the only scope tried; Read & Write untested).
+- PAT scope: Read, Write, Delete was the only scope tried here; Read & Write was later proven sufficient (see "Docker Hub token scope").
 - Trailing-slash PATCH required: not determined; the trailing-slash form `PATCH /v2/repositories/<repo>/` that the script uses works, the form without it was not tried.
+
+## Live proof (Phase 39)
+
+The v1.5.0 pipeline was proven on a release candidate before the stable tag:
+
+- `v1.5.0-rc.1` ran fully green on the first attempt (release.yml run https://github.com/riftcell/epp-test/actions/runs/51444151417): image with linux/amd64 and linux/arm64, `latest` unchanged, `promote` and `module-tag` skipped, no `testcontainers/eppmock/v0.4.0` tag, GitHub prerelease created, overview read back only.
+- `services-smoke.yml` on `riftcell/epp-mock:v1.5.0-rc.1` passed (https://github.com/riftcell/epp-test/actions/runs/51445604638): the documented GitHub Actions `services:` block starts both mocks healthy without `--health-cmd`, serves the EPP greeting over TLS, and EPP and RRI login/logout work.
+- `make verify-release VERSION=1.5.0-rc.1` passed from outside GitHub.
+- The overview write with the Read & Write token was proven by `gh workflow run release.yml --ref v1.5.0-rc.1 -f overview_write=true` (https://github.com/riftcell/epp-test/actions/runs/51446169740).
 
 ## What CI does not do
 
