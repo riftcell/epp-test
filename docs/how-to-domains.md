@@ -115,6 +115,21 @@ The `${create_contact.ID}` token in the `create` step is resolved at runtime fro
 
 The `overrides.nicat.steps.create` block deep-merges additional params onto the base `create` step when running against NiCAT. The `verification_level: owner` extension is required by NiCAT's `at-ext-verification-1.0` extension but ignored by other registrars.
 
+### Schema Validation
+
+A scenario can switch on client-side XSD validation of the frames the Go client sends and receives:
+
+```yaml
+validate: warn            # off | warn | reject, both directions
+# or per direction:
+# validate: {requests: reject, responses: warn}
+overrides:
+  nicat:
+    validate: off         # real registrars deviate; override per registrar
+```
+
+Without `validate:` the client behaves exactly as before. In `warn` mode violations are listed per step in the report (text, JSON, JUnit `system-out`); in `reject` mode a schema-invalid request is never written and the step fails with a `*registrar.SchemaError`. In Go code use `epp.WithValidation(registrar.Validation{})` (warn) or `registrar.Validation{Requests: registrar.ValidateReject}`.
+
 ## What to Assert
 
 **`check_domain`** — Assert `code: 1000` and `available: true` for a domain that should not exist yet. If the domain already exists from a previous failed test run, the runner's automatic cleanup (via `t.Cleanup`) will delete it at the end. You can also assert `available: false` for a known-registered domain.
@@ -214,8 +229,43 @@ A registrar other than the sponsor requests a transfer with `domain:transfer op=
 - Every successful transfer response carries `domain:trnData`: 1001 for the request, 1000 for approve, reject, cancel and query. A missing or unknown op answers 2001.
 - Completion moves `clID` to the requester, sets `trDate`, and extends `exDate` by the period using the renew month-end rules. Subordinate hosts move with the domain. authInfo is regenerated and only the new sponsor sees it. Statuses are kept and contacts do not move.
 - Reject and cancel only clear `pendingTransfer`.
-- Auto-approval happens after `--transfer-window` (default 15s, `0` disables) on the virtual clock. It is evaluated on the next command, with acDate, trDate and qDate equal to request time + window. While the window is 0, the pending acDate equals reDate.
+- Auto-approval happens after `--transfer-window` (default 15s, `0` disables) on the virtual clock. It is applied when the clock moves (`Advance`, `AdvanceBy`, `SetClock`, or `POST /settle` with the running clock) and at the next command, with acDate, trDate and qDate equal to request time + window. While the window is 0, the pending acDate equals reDate.
 - `contact:transfer` and `host:transfer` answer 2101, because the registry does not support them.
+- The internetx profile also takes a `domainrobot:domaintransfer` payload on the request and a `nackReason` on reject: see [how-to-transfers.md](how-to-transfers.md).
 - With the default frozen clock the window only elapses when the clock is advanced. Use `--clock=running` to make the virtual clock follow real time so auto-approval happens without clock control (Phase 12 adds clock control over the admin interface).
 
 Transfers between two registrars need `--state-scope=global`. Each step also queues a poll message, see [how-to-polling.md](how-to-polling.md#poll-queue-on-the-stateful-mock-server).
+
+### OBJ-09: inline nameservers (hostAttr)
+
+**Problem.** Some registries (and clients) put nameserver names and glue addresses straight into `domain:create` and `domain:update` instead of creating hosts first. The generic mock answered 2102 for `domain:hostAttr`.
+
+**Switch on.** Flag `--host-attr` (off by default). Env var `EPP_MOCK_HOST_ATTR` (`true` or `false`). Go option `epp.WithHostAttr()` in `pkg/mock/epp`. eppmock option `eppmock.WithHostAttr()` (image 1.5.0 or newer). Profile-file key `defaults: host_attr: true`, see [profile-files.md](profile-files.md). Precedence is the usual one: flag, env var or option, then the profile file, then the built-in set, then off. The startup log shows the source on the `lifecycle: host-attr=` line.
+
+**Lifecycle defaults.** Yes, `--lifecycle-defaults` turns it on for `nicat` and `internetx`. It stays off for `eurid`, on purpose: EURid uses hostObj and nsgroup and there is no hostAttr evidence for it. With the switch off, a `hostAttr` create or update answers 2102 with the reason "hostAttr is not supported; create the host and use hostObj", exactly as before.
+
+**Request and response.** The nameserver list in `domain:create`, and the same list as `domain:info` returns it:
+
+```xml
+<domain:ns><domain:hostAttr><domain:hostName>ns1.attr.example</domain:hostName><domain:hostAddr ip="v4">192.0.2.1</domain:hostAddr><domain:hostAddr ip="v6">2001:db8::1</domain:hostAddr></domain:hostAttr><domain:hostAttr><domain:hostName>ns2.other.net</domain:hostName></domain:hostAttr></domain:ns>
+```
+
+The nameservers are stored on the domain (no host objects are created and no host `linked` status appears), listed by name, and `hosts="none"` and `hosts="sub"` leave them out of info as for hostObj. Seed them with `nsAttr` and read them back from `/state`. The statuses follow the same count rule as hostObj: none gives `inactive`.
+
+Rules (mock behaviour, confidence `guess`):
+
+- One form per domain. RFC 5731 section 1.1 says a server should use one form consistently; the mock deliberately accepts both `hostObj` and `hostAttr` so clients can exercise either, but never on the same domain. Mixing them in one create, or adding the other form on update, answers 2306.
+- A nameserver name below the domain being created or updated is glue and needs at least one address; without one the answer is 2306. Other names take no address.
+- The count rule is the hostObj one: 0 or 2 to 13 nameservers.
+- Removal is by name: `domain:rem` with `hostAttr` removes the entry with that name whatever addresses are given, and a name that is not set answers 2303.
+
+| Code | Cause |
+|---|---|
+| 1000 | Created, updated |
+| 2102 | `hostAttr` while the option is off |
+| 2306 | Mixed forms on one domain, glue without an address, wrong count, duplicate name |
+| 2303 | `rem` of a name that is not set |
+
+**Poll message.** None.
+
+**Source and confidence.** Ledger rules `nicat.hostattr.default`, `internetx.hostattr.default` and `eurid.hostattr.default`, confidence `guess`. Source: RFC 5731 `domain:ns`; no registry source was found for nic.at or InterNetX, so whether they take hostAttr is a guess. EURid stays off: it uses hostObj and nsgroup and there is no hostAttr evidence for it. Samples: `TestHostAttr_CreateInfoUpdate`, `TestHostAttr_OffAnswers2102`, `TestHostAttr_LifecycleDefaults` in [`examples/admin/nicat_internetx_hostattr_test.go`](../examples/admin/nicat_internetx_hostattr_test.go).

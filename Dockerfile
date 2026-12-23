@@ -31,7 +31,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags
     -o /mock-epp-server ./cmd/mock-epp-server && \
     CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -ldflags="-s -w" \
     -o /mock-rri-server ./cmd/mock-rri-server
-RUN mkdir -p /out/rec
+RUN mkdir -p /out/rec /out/runroot/run/epp-mock && chmod 1777 /out/runroot/run/epp-mock
 
 # Stage 2: selftest — run the full unit suite (all packages) inside the container.
 # Keeps the Go toolchain so `go test ./...` can run without a host Go installation.
@@ -69,6 +69,7 @@ ENTRYPOINT ["/conformance.test", "-test.v"]
 # Also selectable with `--target mock-servers`. Defaults to the EPP server; override the
 # entrypoint with /mock-rri-server for RRI. The listen address comes from the
 # *_MOCK_ADDR env vars (0.0.0.0 here) so fault flags can be appended without -addr.
+# The HEALTHCHECK auto-detects the running server and its address, so it also serves `--entrypoint /mock-rri-server` containers.
 FROM scratch AS mock-servers
 
 ARG VERSION=dev
@@ -83,6 +84,10 @@ COPY --from=builder /mock-epp-server /mock-epp-server
 COPY --from=builder /mock-rri-server /mock-rri-server
 # writable-layer directory for --record via eppmock WithRecord; not a volume or tmpfs, so the file survives container stop and can be copied out.
 COPY --from=builder /out/rec /var/lib/epp-mock/rec
+# The running server records its listen address here (epp.addr / rri.addr) and the HEALTHCHECK reads it,
+# so health works with any -addr, env var, --init or --user. Copied via its parent so the world-writable
+# mode (for non-root users) is kept; COPY does not keep the mode of the source directory itself.
+COPY --from=builder /out/runroot/ /
 # CA roots for the recording proxy's verified upstream TLS (Phase 16 REC-03); crypto/x509 reads this path on Linux.
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 
@@ -92,4 +97,6 @@ COPY --from=builder /build/third_party/internetx/LICENSE.md /build/third_party/i
 ENV EPP_MOCK_ADDR=0.0.0.0:7700 RRI_MOCK_ADDR=0.0.0.0:7701
 
 EXPOSE 7700 7701
+HEALTHCHECK --interval=5s --timeout=3s --start-period=2s --retries=3 \
+  CMD ["/mock-epp-server", "healthcheck"]
 ENTRYPOINT ["/mock-epp-server"]

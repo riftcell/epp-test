@@ -4,7 +4,12 @@
 # overview without trusting the release workflow. Runs in a clean environment:
 # empty DOCKER_CONFIG (logged out), fresh Go caches, public GOPROXY.
 #
-# Usage: scripts/verify-release.sh [--skip-overview] [--skip-run] [--retries N] VERSION
+# The module-proxy check also builds a consumer that imports the eppmock module
+# against the published root. For v1.5.0 the full run is only expected to pass
+# after the eppmock tag exists (D-05); --skip-module serves the interim
+# root-only check before that tag is pushed.
+#
+# Usage: scripts/verify-release.sh [--skip-overview] [--skip-run] [--skip-module] [--retries N] VERSION
 #   VERSION is 1.4.0 or 1.4.0-rc.1 (optional leading v).
 #   Run it from a checkout of the released tag (or main after the dating PR):
 #   release-info.sh needs VERSION, ReleaseVersion and CHANGELOG to match.
@@ -12,7 +17,7 @@
 set -euo pipefail
 
 usage() {
-  echo "usage: $0 [--skip-overview] [--skip-run] [--retries N] VERSION" >&2
+  echo "usage: $0 [--skip-overview] [--skip-run] [--skip-module] [--retries N] VERSION" >&2
   echo "  VERSION: 1.4.0 or 1.4.0-rc.1; run from a checkout of the released tag" >&2
   exit 2
 }
@@ -33,6 +38,7 @@ pass() {
 
 skip_overview=0
 skip_run=0
+skip_module=0
 retries=6
 version=""
 while [ $# -gt 0 ]; do
@@ -43,6 +49,10 @@ while [ $# -gt 0 ]; do
       ;;
     --skip-run)
       skip_run=1
+      shift
+      ;;
+    --skip-module)
+      skip_module=1
       shift
       ;;
     --retries)
@@ -135,7 +145,9 @@ if [ "$skip_run" -eq 0 ]; then
 fi
 
 # 5. module-proxy (stable) or module tag absent (rc)
-if [ "$is_rc" = false ]; then
+if [ "$is_rc" = false ] && [ "$skip_module" -eq 1 ]; then
+  echo "SKIP module-proxy"
+elif [ "$is_rc" = false ]; then
   target="$MODULE_PATH@v$module_version"
   attempt=1
   last=""
@@ -149,6 +161,13 @@ if [ "$is_rc" = false ]; then
     "$GO" mod init probe >/dev/null 2>&1
     "$GO" get "$target" 2>&1
   ) >"$work/probe.log" 2>&1 || fail module-proxy "go get $target: $(cat "$work/probe.log")"
+  # Prove the module builds against the published root, not just that it resolves.
+  printf 'package main\n\nimport _ "%s"\n\nfunc main() {}\n' "$MODULE_PATH" >"$work/probe/main.go"
+  (
+    cd "$work/probe"
+    "$GO" mod tidy 2>&1
+    "$GO" build ./... 2>&1
+  ) >"$work/build.log" 2>&1 || fail module-proxy "go build of a consumer importing $MODULE_PATH: $(cat "$work/build.log")"
   pass module-proxy
 else
   tags=$("$GIT" ls-remote --tags origin "refs/tags/$module_tag") || fail module-tag-absent "git ls-remote failed"

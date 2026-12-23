@@ -1,0 +1,1 @@
+<epp:epp xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:command><epp:renew><domain:renew xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>example.com</domain:name><domain:period unit="y">2</domain:period></domain:renew></epp:renew><epp:clTRID>CLTRID-<N></epp:clTRID></epp:command></epp:epp>

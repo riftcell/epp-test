@@ -94,7 +94,7 @@ func TestRGPDeleteInfoPurge(t *testing.T) {
 	} {
 		got = roundTrip(t, c, f)
 		assert.Contains(t, got, `code="2304"`, i)
-		assert.Contains(t, got, `<value>pendingDelete</value>`, i)
+		assert.Contains(t, got, `<epp:undef>pendingDelete</epp:undef>`, i)
 	}
 
 	s.Clock().Advance(30 * day)
@@ -198,7 +198,7 @@ func TestRGPReportValidation(t *testing.T) {
 	for i, tc := range cases {
 		got := roundTrip(t, c, repRestore("example.com", tc.report, "V"))
 		assert.Contains(t, got, `code="`+tc.code+`"`, i)
-		assert.Contains(t, got, `<value>`+tc.value+`</value>`, i)
+		assert.Contains(t, got, `<epp:undef>`+tc.value+`</epp:undef>`, i)
 	}
 }
 
@@ -207,7 +207,7 @@ func TestRGPRestoreOpErrors(t *testing.T) {
 	_, _, c0 := domainEnv(t, cfg)
 	got := roundTrip(t, c0, reqRestore("example.com", "O0"))
 	assert.Contains(t, got, `code="2102"`)
-	assert.Contains(t, got, `<value>rgp:restore</value>`)
+	assert.Contains(t, got, `<epp:undef>rgp:restore</epp:undef>`)
 
 	_, c := rgpEnv(t, nil)
 	deleteIt(t, c)
@@ -215,7 +215,7 @@ func TestRGPRestoreOpErrors(t *testing.T) {
 		t.Helper()
 		got := roundTrip(t, c, f)
 		assert.Contains(t, got, `code="`+code+`"`)
-		assert.Contains(t, got, `<value>`+value+`</value>`)
+		assert.Contains(t, got, `<epp:undef>`+value+`</epp:undef>`)
 	}
 	chk(restoreFrame("example.com", "report", "", "<domain:chg/>", "O1"), "2003", "rgp:report")
 	chk(restoreFrame("example.com", "request", fullReport(), "<domain:chg/>", "O2"), "2005", "rgp:restore")
@@ -247,4 +247,16 @@ func TestRGPLapsedRestoreKeepsRedemptionClock(t *testing.T) {
 	s.Clock().Advance(28 * day) // 35d after delete
 	assert.Contains(t, roundTrip(t, c, domInfo("example.com", "", "", "I2")), `code="2303"`)
 	require.NoError(t, s.global.CheckInvariants())
+}
+
+func TestRGPRestoreRequestModeWire(t *testing.T) {
+	_, c := rgpEnv(t, func(cfg *Config) { cfg.RestoreMode = "request" })
+	deleteIt(t, c)
+	got := roundTrip(t, c, reqRestore("example.com", "R1"))
+	assert.Contains(t, got, `code="1000"`)
+	assert.NotContains(t, got, "rgp:upData")
+	info := roundTrip(t, c, domInfo("example.com", "", "", "I1"))
+	assert.NotContains(t, info, "rgp:rgpStatus")
+	assert.NotContains(t, info, `s="pendingDelete"`)
+	assert.Contains(t, roundTrip(t, c, repRestore("example.com", fullReport(), "R2")), `code="2304"`)
 }

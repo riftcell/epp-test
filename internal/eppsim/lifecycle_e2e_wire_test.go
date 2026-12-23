@@ -157,7 +157,7 @@ func TestLifecycleEndToEnd(t *testing.T) {
 		require.Contains(t, roundTrip(t, c, repRestore("example.com", fullReport(), "RP")), `code="1000"`)
 		got := roundTrip(t, c, eppCmd(`<poll op="req"/>`, "P1"))
 		assert.Contains(t, got, `<domain:name paResult="1">example.com</domain:name>`)
-		assert.Contains(t, got, `<domain:svTRID>MOCK-EVT-`)
+		assert.Contains(t, got, `<domain:paTRID><svTRID>MOCK-EVT-`)
 	})
 
 	// SC5: export and reload keep grace windows and contact trDate.

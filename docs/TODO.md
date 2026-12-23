@@ -8,30 +8,25 @@ Provision real OT&E/sandbox accounts for InternetX, NiCAT, and EURid and run `go
 
 `MockEPPServer` (pkg/mock/epp) currently lacks `connect_delay` and `hang` modes. These are available in the standalone `cmd/mock-epp-server` via `--connect-delay` and `--login-mode=hang`, but not accessible to unit tests that use the in-process mock directly.
 
-## RRI Logical Mismatch Fault
+## RRI Logical Mismatch Fault (done)
 
-The standalone `cmd/mock-rri-server` has no `--fault-mismatch` flag because the standard `RESULT: success` KV response carries no domain name field to substitute. Implementing this would require defining a custom extended success response shape (e.g. adding a `domain-name:` field) and documenting it as a non-standard extension.
+Done: `--fault-mismatch` works on the RRI mock. In stateful mode CHECK/INFO responses carry the name and it is swapped; in scripted mode the standalone binary appends `Domain`/`Domain-Ace` or `Handle` lines with the swapped name only to CHECK/INFO responses when the option is set (a documented, non-standard extension), and the Go `MockRRIServer.SetFaultMismatch` rewrites name lines already present in scripted responses.
 
-## `nbio/xml` Stabilization
+## Stateful DENIC RRI Mock (done)
 
-`github.com/nbio/xml` has no stable tagged release — the project uses a pseudo-version (`v0.0.0-20260302224236-9f64bb3b5a9e`). Options: track the upstream Go issue [#48821](https://github.com/golang/go/issues/48821) for a stdlib fix, or vendor the package to reduce supply-chain risk.
+Done: the stateful core (domains, contacts, redemption, failed window, presets, admin API), AuthInfo1 and AuthInfo2, CHPROV, TRANSIT, the queue, DNSKEY, NIS 2 verification blocks, metrics and the container flow check. Open: contact UPDATE and DELETE and clock-driven NIS 2 deadlines.
+
+## `nbio/xml` Stabilization (done)
+
+Done: the dependency is removed. XML marshalling uses the internal copy in `internal/xmlns` (a copy of nbio/xml, see `internal/xmlns/UPSTREAM`) because stdlib `encoding/xml` drops EPP namespace prefixes (see `internal/xmlns/SPIKE.md`).
 
 ## Other
 
-- Stateful DENIC RRI mock
 - XSD validation
 - OT&E verification
 - Launch/fee/org extensions
 - EURid extras
 - Decrypting TLS in pcap import (Phase 24 rejects TLS captures)
-- Lifecycle defaults for the built-in profiles (stay deferred; Phase 21 ships every lifecycle setting off by default)
-  - Review the working assumptions A1-A7 from Phase 21 (documented in docs/how-to-dnssec-and-rgp.md):
-  - A1: settle on clock moves only when an option is on
-  - A2: one rgpStatus element per grace window
-  - A3: expiry purge deletes unreferenced subordinate hosts and clears addresses of referenced ones
-  - A4: immediate-purge expiry emits expiry then purge
-  - A5: server actions leave upID unchanged
-  - A6: expire closes a pending transfer as serverCancelled
-  - A7: grace 0 = default length, negatives rejected
+- Lifecycle defaults and the A1-A7 review are done in v1.5; see docs/how-to-dnssec-and-rgp.md
 - client_golang and latency histograms
 - Scripting hooks in profiles

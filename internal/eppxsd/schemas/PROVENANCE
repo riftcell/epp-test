@@ -1,0 +1,14 @@
+Bundle of XML schemas embedded in internal/eppxsd for in-process validation of EPP frames.
+Files are verbatim and unmodified; never fetched at run time.
+Retrieved: 2026-12-23
+Format: sha256  file  source  licence
+1a4b8ed3d02c84a7a5c6aad3dab99edd96afc3bd5d195bfd50ef98f05c359e18  epp-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/epp-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+a96d47c5ad4d0f0395c20b5f8bf665d37f2e7f50ef84311c1699e3260befd283  eppcom-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/eppcom-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+00a98be2b8a762854a6fddcf15f618f87a1a1460d7ddbdf66c28618dcd29e284  domain-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/domain-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+89b287dbb7822d2fec7d713fb6b0218f4cd404aa391cc8fdf33cc9bb2a1f9a9c  contact-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/contact-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+ceafcab1db8e2bd987797e1beb842bf66437fe2a7f883acabce7513977a3fd92  host-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/host-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+ba2803a1cfac2172978067e75712d4d8b9ff2a6e3e99759ec6502f38fc9dc528  secDNS-1.1.xsd  https://www.iana.org/assignments/xml-registry/schema/secDNS-1.1.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+945bdd588369e3addf6d3cdca256a2fd062df37f04133e588533a98c4d5a1b63  rgp-1.0.xsd  https://www.iana.org/assignments/xml-registry/schema/rgp-1.0.xsd  IETF Trust BSD-style code-component licence (Trust Legal Provisions), notice retained in file
+f198c4883d0eb02be6c4777280bdb795f3685f97c9b2e4f3e1071d2f52362c70  rfc8748_fee_extension.xsd  https://github.com/InterNetX/epp-schema-files (commit eca5525cb57a9ff2cad4470c047510f59ac4f543, src/main/resources/xsd/rfc8748_fee_extension.xsd; copy of third_party/internetx/rfc8748_fee_extension.xsd)  MIT (LICENSE-domainrobot.md); carries its own IETF Trust notice, kept as is
+c77baed3c63e7e4c5ac3e0e8df1bc7f73565bd399e8feeecb36b694703cefc0c  ext_domainrobot.xsd  https://github.com/InterNetX/epp-schema-files (commit eca5525cb57a9ff2cad4470c047510f59ac4f543, src/main/resources/xsd/ext_domainrobot.xsd; copy of third_party/internetx/ext_domainrobot.xsd)  MIT (LICENSE-domainrobot.md)
+ffb377b8021b0a51499429045655887bd1d8f0b98c41a085e5e6e77993364f52  LICENSE-domainrobot.md  https://github.com/InterNetX/epp-schema-files (LICENSE.md)  MIT

@@ -1,0 +1,1 @@
+<epp:epp xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:command><epp:info><host:info xmlns:host="urn:ietf:params:xml:ns:host-1.0"><host:name>ns1.example.com</host:name></host:info></epp:info><epp:clTRID>CLTRID-<N></epp:clTRID></epp:command></epp:epp>

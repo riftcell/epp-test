@@ -1,0 +1,6 @@
+>> "version: 5.0\naction: LOGIN\nuser: DENIC-1000042\npassword: 5ebe2294ecd0e0f08eab7690d2a6ee69\n"
+<< "RESULT: success\nSTID: 1\n"
+>> "version: 5.0\naction: CHECK\nobject: domain\ndomain: example.de\n"
+<< "RESULT: success\nSTID: 2\n"
+>> "version: 5.0\naction: LOGOUT\n"
+<< "RESULT: success\nSTID: 3\n"

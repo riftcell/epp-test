@@ -7,8 +7,8 @@ import (
 )
 
 func TestSettingsTable(t *testing.T) {
-	if len(settings) != 30 {
-		t.Fatalf("settings = %d, want 30", len(settings))
+	if len(settings) != 47 {
+		t.Fatalf("settings = %d, want 47", len(settings))
 	}
 	if settingsEnv["EPP_MOCK_RGP"].option != "WithRGP" || settingsFlag["admin-token"].kind != kindSecret {
 		t.Fatal("table lookup broken")

@@ -263,3 +263,36 @@ func TestStepResultRecordsFailure(t *testing.T) {
 	assert.False(t, sr.Passed, "StepResult.Passed must be false for code mismatch")
 	assert.NotEmpty(t, sr.Err, "StepResult.Err must be non-empty for code mismatch")
 }
+
+// TestTransferStepDecodesRRIFields verifies the RRI-specific transfer_domain params decode and that
+// DomainResult.AuthInfo is capturable as ${step.AuthInfo}.
+func TestTransferStepDecodesRRIFields(t *testing.T) {
+	stub := &extendedStub{}
+	fn := opTable["transfer_domain"]
+	require.NotNil(t, fn)
+
+	_, err := fn(context.Background(), stub, map[string]any{
+		"name":             "d.de",
+		"op":               "chprov",
+		"auth_info":        "code",
+		"auth_info_expire": "2026-01-20",
+		"disconnect":       true,
+		"holders":          []any{"DENIC-1-H"},
+		"general_request":  "DENIC-1-G",
+		"abuse_contact":    "DENIC-1-A",
+		"nameservers":      []any{"ns1.example.net"},
+		"dnskeys":          []any{"257 3 8 AAAA"},
+	})
+	require.NoError(t, err)
+	req := stub.transferDomainReq
+	assert.Equal(t, "2026-01-20", req.AuthInfoExpire)
+	assert.True(t, req.Disconnect)
+	assert.Equal(t, []string{"DENIC-1-H"}, req.Holders)
+	assert.Equal(t, "DENIC-1-G", req.GeneralRequest)
+	assert.Equal(t, "DENIC-1-A", req.AbuseContact)
+	assert.Equal(t, []string{"ns1.example.net"}, req.Nameservers)
+	assert.Equal(t, []string{"257 3 8 AAAA"}, req.Dnskeys)
+
+	captured := map[string]map[string]any{"authinfo2": captureResult(registrar.DomainResult{Name: "d.de", AuthInfo: "GEN-1"})}
+	assert.Equal(t, "GEN-1", interpolateString("${authinfo2.AuthInfo}", captured))
+}

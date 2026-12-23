@@ -1,0 +1,52 @@
+# DENIC RRI provider change against the stateful RRI mock (pkg/mock/rri NewSimServer).
+# Runs as the GAINING RegAcc (DENIC-1000002). The losing RegAcc (DENIC-1000001) creates the domain
+# and issues AuthInfo1 beforehand (driven from the Go test; one scenario run drives one session).
+# The adapter needs admin_url set so that authinfo2 returns the generated code in AuthInfo,
+# which is chained into chprov as ${authinfo2.AuthInfo}.
+# Not run against the scripted mock: the scripted server has no registry state.
+
+name: denic_rri_stateful
+rfc: "DENIC RRI AuthInfo2 and CHPROV"
+matrix: [denic]
+
+steps:
+  - name: gaining_holder
+    op: create_contact
+    params:
+      id: "DENIC-1000002-HOLDER"
+      name: Gaining Holder
+      email: holder@example.de
+      street: ["Street 1"]
+      postal_code: "12345"
+      city: Berlin
+      country_code: DE
+      phone: "+49.30123456"
+    expect:
+      code: 1000
+
+  # AuthInfo2 may be requested by any RegAcc; the code is read back through the admin API.
+  - name: authinfo2
+    op: transfer_domain
+    params:
+      name: stateful-chprov.de
+      op: authinfo2
+    expect:
+      code: 1000
+
+  - name: chprov
+    op: transfer_domain
+    params:
+      name: stateful-chprov.de
+      op: chprov
+      auth_info: "${authinfo2.AuthInfo}"
+      holders: ["DENIC-1000002-HOLDER"]
+      nameservers: ["ns1.example.net", "ns2.example.net"]
+    expect:
+      code: 1000
+
+  - name: info
+    op: info_domain
+    params:
+      name: stateful-chprov.de
+    expect:
+      code: 1000

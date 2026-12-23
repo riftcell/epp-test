@@ -6,12 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
 // DecodeExtension decodes the element at depth 4 (epp/command/extension/<ext:local>) whose local name is local and
 // whose namespace URI is ns into dst. ErrNoPayload when absent. Same token loop and guards as DecodeObject.
 func DecodeExtension(frame []byte, local, ns string, dst payload) error {
+	return DecodeExtensionAny(frame, local, []string{ns}, dst)
+}
+
+// DecodeExtensionAny is DecodeExtension matching any namespace in nss.
+func DecodeExtensionAny(frame []byte, local string, nss []string, dst payload) error {
 	dec := xml.NewDecoder(bytes.NewReader(frame))
 	dec.Strict = true
 	var stack []xml.Name
@@ -41,7 +47,7 @@ func DecodeExtension(frame []byte, local, ns string, dst payload) error {
 					return fmt.Errorf("command: decode extension %s: %w", local, err)
 				}
 				stack = stack[:depth-1]
-			case depth == 4 && t.Name.Local == local && t.Name.Space == ns:
+			case depth == 4 && t.Name.Local == local && slices.Contains(nss, t.Name.Space):
 				if err := dec.DecodeElement(dst, &t); err != nil {
 					return fmt.Errorf("command: decode extension %s: %w", local, err)
 				}

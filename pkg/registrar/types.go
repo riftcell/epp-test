@@ -28,6 +28,9 @@ type DomainResult struct {
 	// SecDNS holds parsed secDNS:infData; nil when the response carries none.
 	// It is never duplicated in Extensions.
 	SecDNS *SecDNSInfo
+	// AuthInfo carries a registry-generated authorization code (RRI authinfo2
+	// readback via the mock admin API); empty otherwise.
+	AuthInfo string
 	// RGPStatus lists rgp:rgpStatus values from rgp:infData or rgp:upData.
 	RGPStatus []string
 }

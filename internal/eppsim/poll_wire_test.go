@@ -46,7 +46,7 @@ func TestPollAckWire(t *testing.T) {
 	_, rt := loggedIn(t, addr)
 	got := rt(eppCmd(`<poll op="ack" msgID="2"/>`, "A-1"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>2</value>`)
+	assert.Contains(t, got, `<epp:undef>2</epp:undef>`)
 	got = rt(eppCmd(`<poll op="ack" msgID="1"/>`, "A-2"))
 	assert.Contains(t, got, `code="1000"`)
 	assert.Contains(t, got, `<msgQ count="1" id="1"/>`)

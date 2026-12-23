@@ -116,7 +116,7 @@ func TestContactTransferDisabledPinWire(t *testing.T) {
 	require.Contains(t, a(validContact(testRegistrant, "RC-0")), `code="1000"`)
 	got := a(conTransfer(testRegistrant, "request", "x", "T-1"))
 	assert.Contains(t, got, `code="2101"`)
-	assert.Contains(t, got, "<value>contact:transfer</value>")
+	assert.Contains(t, got, "<epp:undef>contact:transfer</epp:undef>")
 	assert.Contains(t, got, "contact and host transfer are not supported; only domain transfer is implemented")
 	assert.NotContains(t, got, "trnData")
 }
@@ -128,6 +128,6 @@ func TestHostTransferAlways2101Wire(t *testing.T) {
 		_, _, conn := transferFixture(t, cfg)
 		got := conn("reg-a")(objCmd("host", "transfer", "<host:name>ns1.example.com</host:name>", "T-1"))
 		assert.Contains(t, got, `code="2101"`)
-		assert.Contains(t, got, "<value>host:transfer</value>")
+		assert.Contains(t, got, "<epp:undef>host:transfer</epp:undef>")
 	}
 }

@@ -12,7 +12,7 @@ import (
 // it is swept.
 
 var imagePinRE = regexp.MustCompile(`riftcell/epp-mock:v(\d+\.\d+\.\d+(?:-rc\.\d+)?)`)
-var modulePinRE = regexp.MustCompile(`testcontainers/eppmock@v(\d+\.\d+\.\d+)`)
+var modulePinRE = regexp.MustCompile(`testcontainers/eppmock[@/]v(\d+\.\d+\.\d+)`)
 
 // pinAllowMarkers mark a line as historical, so an older pin on it is allowed.
 var pinAllowMarkers = []string{"since v", "older", "ErrImageTooOld", "earlier", "prior", "<=", "before", "image too old"}
@@ -55,10 +55,15 @@ func TestFindStalePins(t *testing.T) {
 		"docker run riftcell/epp-mock:v1.4.0 --version",
 		"go get github.com/riftcell/epp-test/testcontainers/eppmock@v0.2.0",
 		"go get github.com/riftcell/epp-test/testcontainers/eppmock@v0.3.0",
+		"git tag testcontainers/eppmock/v0.3.0",
 	}, "\n")
 	got := findStalePins("x.md", body, "1.4.0", "0.3.0")
 	if len(got) != 2 {
 		t.Fatalf("want 2 stale pins, got %d: %v", len(got), got)
+	}
+	tag := findStalePins("x.md", "git tag testcontainers/eppmock/v0.3.0", "1.4.0", "0.4.0")
+	if len(tag) != 1 {
+		t.Fatalf("tag form must be reported stale, got %v", tag)
 	}
 	if !strings.Contains(got[0], "x.md:1:") || !strings.Contains(got[1], "x.md:4:") {
 		t.Fatalf("wrong lines reported: %v", got)

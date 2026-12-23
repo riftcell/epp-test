@@ -2,15 +2,17 @@ package eppsim
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"io"
-	"log"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/riftcell/epp-test/internal/eppsim/command"
 	"github.com/riftcell/epp-test/internal/eppsim/result"
+	"github.com/riftcell/epp-test/internal/healthprobe"
 	"github.com/riftcell/epp-test/pkg/epp/frame"
 	"github.com/riftcell/epp-test/pkg/fault"
 )
@@ -19,6 +21,24 @@ import (
 // frame; a larger or malformed header is logged and the connection closed.
 func (s *Server) handleConn(conn net.Conn) {
 	defer conn.Close() //nolint:errcheck // best-effort close in defer; connection teardown on exit, see CONVENTIONS.md §3
+	rec := s.recFor(conn)
+
+	// Complete a TLS handshake eagerly so a health probe (marker SNI) is closed before it is counted,
+	// recorded or given a fault sequence number. connect_delay therefore follows the handshake.
+	if tlsConn, ok := conn.(*tls.Conn); ok {
+		if err := tlsConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+			return
+		}
+		if err := tlsConn.Handshake(); err != nil {
+			return
+		}
+		if err := tlsConn.SetDeadline(time.Time{}); err != nil {
+			return
+		}
+		if tlsConn.ConnectionState().ServerName == healthprobe.ProbeServerName {
+			return
+		}
+	}
 
 	var tc *tapConn
 	if s.cfg.Record != nil {
@@ -30,8 +50,15 @@ func (s *Server) handleConn(conn net.Conn) {
 	conn = oc
 	s.metrics.Connection()
 
-	engine := fault.NewFaultEngine(s.cfg.Profile)
+	p := s.faultProf.Load()
+	seq := s.faultSeq.Add(1)
+	engine := fault.NewFaultEngine(*p, fault.WithSeed(s.cfg.RandSeed, seq))
+	if s.engineHook != nil {
+		s.engineHook(seq, engine)
+	}
+	s.refreshSplit(conn, engine)
 	sess := newSession()
+	sess.rec = rec
 
 	// Step 1: Connect delay + pre-greeting disconnect (D-05, D-04).
 	if action, _ := engine.OnConnect(conn); action == fault.ActionDisconnect { //nolint:errcheck // OnConnect never returns a non-nil error; conn parameter is unused in current impl
@@ -44,8 +71,9 @@ func (s *Server) handleConn(conn net.Conn) {
 	if s.cfg.Mode == ModeStateful {
 		g = s.statefulGreeting()
 	}
+	s.checkResponse(g, srcGenerated, true)
 	if err := s.writeFrame(conn, g); err != nil {
-		log.Printf("mock-epp-server: write greeting: %v", err)
+		s.logf("mock-epp-server: write greeting: %v", err)
 		return
 	}
 
@@ -62,13 +90,21 @@ func (s *Server) handleConn(conn net.Conn) {
 		body, err := frame.ReadFrameLimit(conn, s.maxFrame())
 		if err != nil {
 			if isTimeout(err) {
-				log.Printf("mock-epp-server: %s: idle timeout, closing connection", conn.RemoteAddr())
+				s.logf("mock-epp-server: %s: idle timeout, closing connection", conn.RemoteAddr())
 			} else if !isQuietReadError(err) {
-				log.Printf("mock-epp-server: %s: closing connection: %v", conn.RemoteAddr(), err)
+				s.logf("mock-epp-server: %s: closing connection: %v", conn.RemoteAddr(), err)
 			}
 			return
 		}
+		frameRead := time.Now()
 		xmlStr := string(body)
+		oc.src, oc.reqSchemaValid = srcGenerated, true
+		oc.reqRes = nil
+		if s.xsdEnabled() || s.requestsChecked() {
+			if r := s.requestResult(conn, xmlStr); r != nil {
+				oc.reqSchemaValid = r.OK()
+			}
+		}
 		if tc != nil {
 			tc.begin(body)
 		}
@@ -76,7 +112,7 @@ func (s *Server) handleConn(conn net.Conn) {
 		// Structural guards: reject with 2001 and keep the connection. Guard responses
 		// bypass the fault engine so they never touch its counters.
 		res := command.Parse(body)
-		setLabel(conn, res.Name)
+		setLabel(conn, res.Name, frameRead)
 		if res.Guard != command.GuardNone {
 			if s.cfg.Mode == ModeStateful {
 				if !s.statefulGuard(conn, sess, res, xmlStr) {
@@ -87,13 +123,26 @@ func (s *Server) handleConn(conn net.Conn) {
 				}
 				continue
 			}
-			log.Printf("epp <- rejected frame (%s)", res.Guard)
-			if err := s.writeFrame(conn, s.buildResp(2001, "Command syntax error", echoCltrid(xmlStr))); err != nil {
-				log.Printf("mock-epp-server: write guard response: %v", err)
+			s.logf("epp <- rejected frame (%s)", res.Guard)
+			guardResp := s.buildResp(2001, "Command syntax error", echoCltrid(xmlStr))
+			s.checkConn(conn, guardResp)
+			if err := s.writeFrame(conn, guardResp); err != nil {
+				s.logf("mock-epp-server: write guard response: %v", err)
 				return
 			}
 			if tc != nil {
 				s.tapRecord(tc)
+			}
+			continue
+		}
+
+		// XSD request validation sits after the structural guards and before the fault engine (D-07).
+		if handled, closeConn := s.validateRequest(conn, sess, res, xmlStr); handled {
+			if tc != nil {
+				s.tapRecord(tc)
+			}
+			if closeConn {
+				return
 			}
 			continue
 		}
@@ -122,7 +171,7 @@ func (s *Server) setReadDeadline(conn net.Conn) bool {
 		return true
 	}
 	if err := conn.SetReadDeadline(time.Now().Add(s.cfg.Limits.IdleTimeout)); err != nil {
-		log.Printf("mock-epp-server: SetReadDeadline: %v", err)
+		s.logf("mock-epp-server: SetReadDeadline: %v", err)
 		return false
 	}
 	return true
@@ -133,7 +182,7 @@ func (s *Server) setWriteDeadline(conn net.Conn) bool {
 		return true
 	}
 	if err := conn.SetWriteDeadline(time.Now().Add(s.cfg.Limits.IdleTimeout)); err != nil {
-		log.Printf("mock-epp-server: SetWriteDeadline: %v", err)
+		s.logf("mock-epp-server: SetWriteDeadline: %v", err)
 		return false
 	}
 	return true
@@ -144,6 +193,9 @@ func (s *Server) writeFrame(conn net.Conn, b []byte) error {
 	if !s.setWriteDeadline(conn) {
 		return errors.New("set write deadline")
 	}
+	var split *fault.SplitSpec
+	var obsLabel, obsCode string
+	var obsStart time.Time
 	if oc, ok := conn.(*obsConn); ok {
 		if oc.label != "" {
 			code := resultCode(b)
@@ -151,14 +203,35 @@ func (s *Server) writeFrame(conn net.Conn, b []byte) error {
 				code = "1000" // the greeting answers hello and carries no <result>
 			}
 			s.metrics.Command(oc.label, code)
+			obsLabel, obsCode, obsStart = oc.label, code, oc.start
 			oc.label = ""
 		}
 		conn = oc.Conn
+		split = oc.split
 	}
 	if tc, ok := conn.(*tapConn); ok {
 		tc.capture(b)
 	}
-	return frame.WriteFrame(conn, b) //nolint:wrapcheck // callers log the error and close; wrapping adds nothing
+	if split != nil {
+		s.metrics.Fault("split_writes")
+		var rearm func() error
+		if s.cfg.Limits.IdleTimeout > 0 {
+			rearm = func() error { return conn.SetWriteDeadline(time.Now().Add(s.cfg.Limits.IdleTimeout)) }
+		}
+		err := fault.SplitWriteFunc(conn, frame.Encode(b), *split, rearm)
+		s.observeLatency(err, obsLabel, obsCode, obsStart)
+		return err //nolint:wrapcheck // callers log the error and close
+	}
+	err := frame.WriteFrame(conn, b)
+	s.observeLatency(err, obsLabel, obsCode, obsStart)
+	return err //nolint:wrapcheck // callers log the error and close; wrapping adds nothing
+}
+
+// observeLatency records the command latency (frame read to end of response write) after a successful write.
+func (s *Server) observeLatency(err error, label, code string, start time.Time) {
+	if err == nil && label != "" && !start.IsZero() {
+		s.metrics.Observe(label, code, time.Since(start))
+	}
 }
 
 // namesExceeded reports whether a check carries more targets than the configured cap.
@@ -167,14 +240,20 @@ func (s *Server) namesExceeded(n int) bool {
 }
 
 func (s *Server) rejectNames(conn net.Conn, engine *fault.FaultEngine, xmlStr string, n int) bool {
-	log.Printf("epp <- %s rejected: %d names exceeds max check names %d", "check", n, s.cfg.Limits.MaxCheckNames)
+	s.logf("epp <- %s rejected: %d names exceeds max check names %d", "check", n, s.cfg.Limits.MaxCheckNames)
 	return s.writeOpResponse(conn, engine, s.buildResp(2306, "Parameter value policy error", echoCltrid(xmlStr)))
 }
 
 // serveLogin handles a login frame through the fault engine (D-03). It returns false when the
 // connection must close.
 func (s *Server) serveLogin(conn net.Conn, engine *fault.FaultEngine, xmlStr string) bool {
-	log.Printf("epp <- login")
+	s.logf("epp <- login")
+	engine.SetLogin(loginClID(xmlStr))
+	s.refreshSplit(conn, engine)
+	if d := engine.LoginDelay(); d > 0 {
+		s.metrics.Fault("login_delay")
+		time.Sleep(d)
+	}
 	action, _ := engine.OnLoginAttempt(conn) //nolint:errcheck // OnLoginAttempt never returns a non-nil error; conn parameter is unused in current impl
 	switch action {
 	case fault.ActionHang:
@@ -187,14 +266,17 @@ func (s *Server) serveLogin(conn net.Conn, engine *fault.FaultEngine, xmlStr str
 	case fault.ActionDeny:
 		s.metrics.Fault("login_deny")
 		resp := s.buildResp(2200, "Authentication error; server closing connection", echoCltrid(xmlStr))
+		s.checkConn(conn, resp)
 		if err := s.writeFrame(conn, resp); err != nil {
-			log.Printf("mock-epp-server: write login-deny: %v", err)
+			s.logf("mock-epp-server: write login-deny: %v", err)
 			return false
 		}
 		return true
 	default: // ActionAllow
-		if err := s.writeFrame(conn, s.resp1000(echoCltrid(xmlStr))); err != nil {
-			log.Printf("mock-epp-server: write login-ok: %v", err)
+		okResp := s.resp1000(echoCltrid(xmlStr))
+		s.checkConn(conn, okResp)
+		if err := s.writeFrame(conn, okResp); err != nil {
+			s.logf("mock-epp-server: write login-ok: %v", err)
 			return false
 		}
 		return true
@@ -203,9 +285,11 @@ func (s *Server) serveLogin(conn net.Conn, engine *fault.FaultEngine, xmlStr str
 
 // serveLogout responds 1500 and always ends the session (RFC 5730).
 func (s *Server) serveLogout(conn net.Conn, xmlStr string) bool {
-	log.Printf("epp <- logout")
-	if err := s.writeFrame(conn, s.resp1500(echoCltrid(xmlStr))); err != nil {
-		log.Printf("mock-epp-server: write logout: %v", err)
+	s.logf("epp <- logout")
+	outResp := s.resp1500(echoCltrid(xmlStr))
+	s.checkConn(conn, outResp)
+	if err := s.writeFrame(conn, outResp); err != nil {
+		s.logf("mock-epp-server: write logout: %v", err)
 	}
 	return false
 }
@@ -217,6 +301,7 @@ func (s *Server) writeOpResponse(conn net.Conn, engine *fault.FaultEngine, resp 
 		return false
 	}
 	orig := resp
+	s.checkConn(conn, orig) // before the fault engine can mutate the bytes
 	resp, writeAction := engine.ApplyResponseFault(conn, resp)
 	if writeAction == fault.ActionDisconnect {
 		s.metrics.Fault("malformed_frame")
@@ -226,7 +311,7 @@ func (s *Server) writeOpResponse(conn net.Conn, engine *fault.FaultEngine, resp 
 		s.metrics.Fault("malformed_frame")
 	}
 	if err := s.writeFrame(conn, resp); err != nil {
-		log.Printf("mock-epp-server: write response: %v", err)
+		s.logf("mock-epp-server: write response: %v", err)
 		return false
 	}
 	return true
@@ -269,10 +354,10 @@ func (s *Server) serveLegacy(conn net.Conn, engine *fault.FaultEngine, xmlStr st
 		s.metrics.Fault("mismatch")
 		switch {
 		case strings.Contains(xmlStr, "domain:create"):
-			log.Printf("epp <- domain:create (mismatch)")
+			s.logf("epp <- domain:create (mismatch)")
 			resp = s.domainMismatchCreDataResp(echoCltrid(xmlStr))
 		case strings.Contains(xmlStr, "contact:create"):
-			log.Printf("epp <- contact:create (mismatch)")
+			s.logf("epp <- contact:create (mismatch)")
 			resp = s.contactMismatchCreDataResp(echoCltrid(xmlStr))
 		default:
 			resp = s.resp1000(echoCltrid(xmlStr))
@@ -302,11 +387,11 @@ func (s *Server) legacyResponse(xmlStr string) []byte {
 	}
 	for _, h := range handlers {
 		if h.match(xmlStr) {
-			log.Printf("epp <- %s", h.needle)
+			s.logf("epp <- %s", h.needle)
 			return h.builder(xmlStr)
 		}
 	}
-	log.Printf("epp <- unknown command")
+	s.logf("epp <- unknown command")
 	return s.resp2000()
 }
 
@@ -339,16 +424,17 @@ func (s *Server) serveClassified(conn net.Conn, engine *fault.FaultEngine, res c
 		s.metrics.Fault("mismatch")
 		switch res.Name {
 		case "domain:create":
-			log.Printf("epp <- domain:create (mismatch)")
+			s.logf("epp <- domain:create (mismatch)")
 			resp = s.domainMismatchCreDataResp(echoCltrid(xmlStr))
 		case "contact:create":
-			log.Printf("epp <- contact:create (mismatch)")
+			s.logf("epp <- contact:create (mismatch)")
 			resp = s.contactMismatchCreDataResp(echoCltrid(xmlStr))
 		default:
 			resp = s.resp1000(echoCltrid(xmlStr))
 		}
 	} else if fr, ok := s.statelessFixture(res); ok {
 		resp = fr
+		markSrc(conn, srcFixture)
 	} else if s.replayStrict && command.IsCommandName(res.Name) {
 		s.metrics.Replay(false)
 		resp = s.buildResult(result.Spec{Code: result.CodeCommandFailed, Msg: s.logReplayMiss(res), ClTRID: res.ClTRID})
@@ -362,25 +448,25 @@ func (s *Server) serveClassified(conn net.Conn, engine *fault.FaultEngine, res c
 func (s *Server) classifiedResponse(res command.Result, xmlStr string) []byte {
 	switch {
 	case res.Name == "hello":
-		log.Printf("epp <- hello")
+		s.logf("epp <- hello")
 		return greeting()
 	case res.Name == "domain:check":
-		log.Printf("epp <- domain:check")
+		s.logf("epp <- domain:check")
 		if strings.Contains(xmlStr, "</domain:name>") {
 			return s.domainCheckResp(xmlStr) // v1.2.2-exact for domain:-prefixed requests
 		}
 		return s.domainCheckRespDecoded(res.Names)
 	case strings.HasPrefix(res.Name, "domain:"):
-		log.Printf("epp <- domain:")
+		s.logf("epp <- domain:")
 		return s.resp1000(echoCltrid(xmlStr))
 	case strings.HasPrefix(res.Name, "contact:"):
-		log.Printf("epp <- contact:")
+		s.logf("epp <- contact:")
 		return s.resp1000(echoCltrid(xmlStr))
 	case strings.HasPrefix(res.Name, "host:"):
-		log.Printf("epp <- host:")
+		s.logf("epp <- host:")
 		return s.resp1000(echoCltrid(xmlStr))
 	}
-	log.Printf("epp <- unknown command")
+	s.logf("epp <- unknown command")
 	return s.resp2000()
 }
 
@@ -396,4 +482,29 @@ func isQuietReadError(err error) bool {
 func isTimeout(err error) bool {
 	var ne net.Error
 	return errors.As(err, &ne) && ne.Timeout()
+}
+
+var loginClIDRe = regexp.MustCompile(`<(?:[A-Za-z0-9_]+:)?clID>([^<]*)</(?:[A-Za-z0-9_]+:)?clID>`)
+
+// loginClID extracts the clID of a login frame, or "" when absent.
+func loginClID(xmlStr string) string {
+	m := loginClIDRe.FindStringSubmatch(xmlStr)
+	if m == nil {
+		return ""
+	}
+	return decodeRawText(m[1])
+}
+
+// refreshSplit stores the engine's current split_writes spec on the connection's obsConn. A spec scoped
+// by logins therefore applies only after the login is known; the greeting is split only when unscoped.
+func (s *Server) refreshSplit(conn net.Conn, engine *fault.FaultEngine) {
+	oc, ok := conn.(*obsConn)
+	if !ok {
+		return
+	}
+	if spec, on := engine.SplitSpec(); on {
+		oc.split = &spec
+		return
+	}
+	oc.split = nil
 }

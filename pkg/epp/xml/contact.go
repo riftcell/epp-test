@@ -1,6 +1,6 @@
 package xml
 
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 
 // ContactCheckCommand is the EPP contact:check wire frame for checking handle availability.
 type ContactCheckCommand struct {

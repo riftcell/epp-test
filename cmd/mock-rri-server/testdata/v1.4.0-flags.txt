@@ -1,0 +1,9 @@
+# generated from v1.4.0 with: go build ./cmd/mock-rri-server && mock-rri-server -h | grep -oE '^\s+-[a-z0-9-]+'
+addr
+connect-delay
+disconnect-after
+fault-profile
+login-fail-count
+login-mode
+max-frame
+response-delay

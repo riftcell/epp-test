@@ -57,6 +57,8 @@ jobs:
 
       - run: make build
 
+      - run: make size-check
+
       - run: make vet
 
       - run: make test
@@ -89,11 +91,6 @@ jobs:
             go.sum
             testcontainers/eppmock/go.sum
 
-      - name: Install golangci-lint
-        run: |
-          curl -sSfL https://golangci-lint.run/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v2.12.2
-          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
-
       - name: Install shellcheck
         run: command -v shellcheck >/dev/null || { sudo apt-get update && sudo apt-get install -y shellcheck; }
 
@@ -104,6 +101,39 @@ jobs:
 
       - name: Fail if `make lint` reformatted any file
         run: git diff --exit-code
+
+  # Compile/test compatibility only on the floor toolchain; never run govulncheck here
+  # (the go1.26.0 stdlib has known vulnerabilities).
+  go-floor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GOTOOLCHAIN: local
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Floor toolchain is go1.26.0
+        run: test "$(go env GOVERSION)" = go1.26.0
+      - name: Build and test the in-process simulator on the floor
+        run: go build ./pkg/mock/epp/... && go test -tags unit -count=1 ./pkg/mock/epp/...
+
+  toolchain-pin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: setup-go resolves the patched toolchain
+        run: |
+          want=$(awk '$1=="toolchain"{print $2}' go.mod)
+          test -n "$want"
+          test "$(go env GOVERSION)" = "$want"
 
   govulncheck:
     runs-on: ubuntu-latest
@@ -144,7 +174,9 @@ jobs:
 
       - name: Compute dev version
         id: ver
-        run: echo "version=$(make -s print-version)" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(make -s print-version)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Build labelled image
         run: docker build --target mock-servers --build-arg VERSION="${{ steps.ver.outputs.version }}" -t epp-mock:ci .
@@ -267,6 +299,9 @@ jobs:
       - name: v1.3 compatibility guard
         run: make test-compat
 
+      - name: XSD validation of goldens and poll payloads
+        run: make test-xsd
+
   testcontainers:
     needs: image
     runs-on: ubuntu-latest
@@ -302,3 +337,8 @@ jobs:
         env:
           EPPMOCK_IMAGE: epp-mock:ci
           EPPMOCK_UNLABELLED_IMAGE: epp-mock:ci-unlabelled
+
+      - name: RRI conformance (image)
+        run: make test-rri-conformance
+        env:
+          EPPMOCK_IMAGE: epp-mock:ci

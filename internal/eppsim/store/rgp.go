@@ -28,6 +28,16 @@ type RGPState struct {
 	PDStart time.Time // start of the pendingDelete sub-state; set only in that sub-state
 }
 
+// RestoreMode returns how rgp:restore completes: report (two-step, default) or request (restores at once).
+func (r *Registry) RestoreMode() RestoreMode {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.restoreMode == "" {
+		return RestoreModeReport
+	}
+	return r.restoreMode
+}
+
 // RGPEnabled reports whether the RGP lifecycle is on.
 func (r *Registry) RGPEnabled() bool {
 	r.mu.RLock()
@@ -74,6 +84,10 @@ func (r *Registry) RestoreRequest(clID, name string) (DomainView, error) {
 	if err != nil {
 		return DomainView{}, err
 	}
+	if r.restoreMode == RestoreModeRequest {
+		// Request-only registries restore on the request itself; no pendingRestore and no report step.
+		return r.completeRestoreLocked(d, clID, now)
+	}
 	nd := cloneDomain(d)
 	nd.RGP = &RGPState{Status: RGPPendingRestore, ResTime: now}
 	nd.UpID, nd.UpDate = clID, now
@@ -93,6 +107,13 @@ func (r *Registry) RestoreReport(clID, name string) (DomainView, error) {
 	if err != nil {
 		return DomainView{}, err
 	}
+	return r.completeRestoreLocked(d, clID, now)
+}
+
+// completeRestoreLocked finishes a restore: RGP state, delete time and pendingDelete are removed, an expired exDate
+// is rolled forward, and the RESTORE poll is queued. Shared by report mode (op=report) and request mode (op=request).
+// Caller holds r.mu (write).
+func (r *Registry) completeRestoreLocked(d *Domain, clID string, now time.Time) (DomainView, error) {
 	nd := cloneDomain(d)
 	nd.RGP = nil
 	nd.DeleteAt = time.Time{}
@@ -110,7 +131,7 @@ func (r *Registry) RestoreReport(clID, name string) (DomainView, error) {
 	if r.hasPollTemplate("restore") {
 		text = r.pollText("restore", text, map[string]string{"name": nd.Name, "date": ymd(now), "registrar": nd.ClID, "result": "restored"})
 	}
-	r.pollTo(PollRestore, nd.ClID, text, &PanView{Name: nd.Name, Result: true, Date: now}, now)
+	r.pollTo(PollRestore, PollEventData{Class: "restore", Domain: nd.Name}, nd.ClID, text, &PanView{Name: nd.Name, Result: true, Date: now}, now)
 	r.scheduleNextPurge()
 	return r.view(nd), nil
 }
@@ -119,6 +140,9 @@ func (r *Registry) RestoreReport(clID, name string) (DomainView, error) {
 // RGP: redemptionPeriod -> DeleteAt+rgpRedemption; pendingRestore -> ResTime+rgpPendingRestore;
 // pendingDelete -> PDStart+rgpPendingDelete. Non-RGP pendingDelete -> DeleteAt+deleteGrace.
 func (r *Registry) domainDeadline(d *Domain) time.Time {
+	if d.Quarantine != nil {
+		return d.Quarantine.End
+	}
 	if d.RGP != nil {
 		switch d.RGP.Status {
 		case RGPRedemptionPeriod:

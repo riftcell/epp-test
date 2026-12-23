@@ -3,7 +3,7 @@ UAT: testcontainers module against locally built images
 
 The module tests (testcontainers/eppmock) start the image named by the
 EPPMOCK_IMAGE environment variable, or eppmock.DefaultImage
-(riftcell/epp-mock:v1.4.0) when it is unset. Testcontainers only pulls an image
+(riftcell/epp-mock:v1.5.0) when it is unset. Testcontainers only pulls an image
 that is missing locally, so a locally built image works without any retagging.
 
 Requires Docker. Run from the repo root.

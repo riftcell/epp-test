@@ -41,7 +41,7 @@ func RecordRedact(l RedactLevel) RecordOption {
 // WithRecord enables the server's recording self-tap. Redaction is strict unless
 // RecordRedact says otherwise; RedactNone stores unredacted data. Fetch the result with
 // EPPContainer.Recording. The option needs an image >= 1.4.0, so images older than
-// 1.4.0 (for example v1.3.0) return ErrImageTooOld; the default image (v1.4.0) supports it.
+// 1.4.0 (for example v1.3.0) return ErrImageTooOld; the default image (v1.5.0) supports it.
 func WithRecord(opts ...RecordOption) Option {
 	return func(o *options) {
 		cfg := recordConfig{redact: RedactStrict}

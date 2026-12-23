@@ -62,7 +62,9 @@ jobs:
         run: scripts/release-info.sh --notes-file "$RUNNER_TEMP/notes.md" "$GITHUB_REF_NAME"
       - name: Image name
         id: img
-        run: echo "image=$(make -s print-image)" >> "$GITHUB_OUTPUT"
+        run: |
+          image=$(make -s print-image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
 
   checks:
     needs: [resolve]
@@ -154,6 +156,7 @@ jobs:
           test "$(docker inspect -f '{{ index .Config.Labels "org.opencontainers.image.version" }}' "$IMAGE@$DIGEST")" = "$VERSION"
       - name: Both platforms present
         run: |
+          set -o pipefail
           platforms=$(docker buildx imagetools inspect --raw "$IMAGE@$DIGEST" | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"')
           echo "$platforms"
           echo "$platforms" | grep -qx 'linux/amd64'
@@ -164,13 +167,11 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Smoke (stateful)
         run: scripts/smoke-image.sh "$IMAGE@$DIGEST" stateful
       - name: Smoke (stateless)
         run: scripts/smoke-image.sh "$IMAGE@$DIGEST" stateless
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: testcontainers/eppmock/go.mod
       # Testcontainers does not pull an image present locally, so the explicit pull
       # plus tag makes the suite test the published bits.
       - name: Testcontainers against the published image
@@ -207,6 +208,10 @@ jobs:
 
   # Not run on rc: a Go proxy entry is permanent (D-02). Pushes made with GITHUB_TOKEN
   # do not start new workflow runs.
+  # Two-step eppmock tag: while testcontainers/eppmock/go.mod still has a replace for the
+  # root module the module cannot build for consumers, so this step logs a notice and skips
+  # (the job still succeeds). After the follow-up PR drops the replace, the eppmock-tag.yml
+  # workflow tags the module (see RELEASING.md).
   module-tag:
     needs: [resolve, verify, promote]
     if: needs.resolve.outputs.is_rc == 'false' && needs.promote.result == 'success'
@@ -223,6 +228,16 @@ jobs:
           fetch-depth: 0
       - name: Push module tag
         run: |
+          set +e
+          scripts/eppmock-tag-guard.sh
+          rc=$?
+          set -e
+          if [ "$rc" -eq 10 ]; then
+            echo "::notice::Skipping module tag $MOD_TAG: testcontainers/eppmock/go.mod still has a replace. Tag it with the eppmock-tag workflow after the follow-up PR (see RELEASING.md)."
+            exit 0
+          elif [ "$rc" -ne 0 ]; then
+            exit "$rc"
+          fi
           sha=$(git rev-parse HEAD)
           existing=$(git ls-remote --tags origin "refs/tags/$MOD_TAG^{}" | cut -f1)
           if [ -z "$existing" ]; then
@@ -284,6 +299,7 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_PATCH_URL: ${{ vars.DOCKERHUB_PATCH_URL }}
           IS_RC: ${{ needs.resolve.outputs.is_rc }}
           OVERVIEW_WRITE: ${{ inputs.overview_write }}
         run: |
@@ -292,4 +308,5 @@ jobs:
           else
             mode=readback
           fi
-          scripts/dockerhub-overview.sh "$mode" --repo "$(make -s print-image)"
+          image=$(make -s print-image)
+          scripts/dockerhub-overview.sh "$mode" --repo "$image"

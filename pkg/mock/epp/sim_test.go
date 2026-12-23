@@ -185,6 +185,53 @@ func TestSimServerEnqueueAndState(t *testing.T) {
 	assert.Equal(t, "********", st.Domains[0].AuthInfo)
 }
 
+func TestSimServerEnqueueMessage(t *testing.T) {
+	sim := epp.NewSimServer(t, epp.WithSeedYAML([]byte(simSeed)))
+	_, err := sim.EnqueueMessage(epp.MessageSpec{Registrar: "u", Msg: "bad", Ext: "<a:b/>"})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "invalid message XML")
+
+	_, err = sim.EnqueueMessage(epp.MessageSpec{Registrar: "u", Msg: "hello",
+		Ext: `<x:note xmlns:x="urn:example:note">hi</x:note>`})
+	require.NoError(t, err)
+	c := dialSim(t, sim.Addr(), sim)
+	c.login()
+	r := c.mustSend(eppOpen + `<poll op="req"/>` + eppClose("p1"))
+	assert.Contains(t, r, `urn:example:note`)
+}
+
+func TestSimServerLockSuspend(t *testing.T) {
+	sim := epp.NewSimServer(t, epp.WithSeedYAML([]byte(simSeed)))
+	require.NoError(t, sim.LockDomain("", "a.example"))
+	err := sim.LockDomain("", "a.example")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "already")
+	require.NoError(t, sim.UnlockDomain("", "a.example"))
+	require.NoError(t, sim.SuspendDomain("", "a.example"))
+	require.NoError(t, sim.ReinstateDomain("", "a.example"))
+	assert.Error(t, sim.LockDomain("", "missing.example"))
+}
+
+func TestSimServerPendingNothing(t *testing.T) {
+	sim := epp.NewSimServer(t, epp.WithSeedYAML([]byte(simSeed)))
+	err := sim.ApprovePending("", "a.example")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no pending action")
+	assert.Error(t, sim.DenyPending("", "a.example"))
+}
+
+func TestSimServerCleanupContacts(t *testing.T) {
+	sim := epp.NewSimServer(t, epp.WithSeedYAML([]byte(simSeed+`  - name: b.example
+    clID: u
+    registrant: con1
+    authInfo: s3cretAuth
+`)))
+	got, err := sim.CleanupContacts("")
+	require.NoError(t, err)
+	assert.Empty(t, got)
+	assert.NotNil(t, got)
+}
+
 // failT is a testing.TB stand-in whose Fatal records the message and stops the goroutine.
 type failT struct {
 	msg      string

@@ -41,6 +41,11 @@ printf '%s' "$STUB_LSREMOTE"
 `
 
 const stubGo = `#!/bin/sh
+echo "go $*" >>"$STUB_LOG"
+if [ "$1" = build ] && [ -n "$STUB_BUILD_FAIL" ]; then
+  echo "build exploded" >&2
+  exit 1
+fi
 exit 0
 `
 
@@ -108,6 +113,7 @@ func newVerifyEnv(t *testing.T, version string) *verifyEnv {
 		"STUB_BODY=## v1.4.0\n\nnotes body\n",
 		"STUB_PRE="+pre,
 		"STUB_LSREMOTE=",
+		"STUB_BUILD_FAIL=",
 		"STUB_LOG="+filepath.Join(dir, "stub.log"),
 	)
 	return &verifyEnv{dir: dir, env: env, args: []string{"scripts/verify-release.sh", version}}
@@ -142,6 +148,37 @@ func TestVerifyStableOK(t *testing.T) {
 	logb, err := os.ReadFile(filepath.Join(v.dir, "stub.log"))
 	require.NoError(t, err)
 	assert.Contains(t, string(logb), "readback --strict --repo example/epp-mock")
+}
+
+func TestVerifyModuleBuildProbe(t *testing.T) {
+	t.Run("build runs by default", func(t *testing.T) {
+		v := newVerifyEnv(t, "1.4.0")
+		res := v.run(t)
+		require.Equal(t, 0, res.code, res.stderr)
+		logb, err := os.ReadFile(filepath.Join(v.dir, "stub.log"))
+		require.NoError(t, err)
+		assert.Contains(t, string(logb), "go build ./...")
+	})
+	t.Run("build failure fails module-proxy", func(t *testing.T) {
+		v := newVerifyEnv(t, "1.4.0")
+		v.set("STUB_BUILD_FAIL=1")
+		res := v.run(t)
+		assert.NotEqual(t, 0, res.code)
+		assert.Contains(t, res.stderr, "FAIL module-proxy")
+		assert.Contains(t, res.stderr, "build exploded")
+	})
+	t.Run("skip-module skips the check and the build", func(t *testing.T) {
+		v := newVerifyEnv(t, "1.4.0")
+		v.set("STUB_BUILD_FAIL=1")
+		v.args = []string{"scripts/verify-release.sh", "--skip-module", "1.4.0"}
+		res := v.run(t)
+		require.Equal(t, 0, res.code, res.stderr)
+		assert.Contains(t, res.stdout, "SKIP module-proxy")
+		assert.NotContains(t, res.stdout, "PASS module-proxy")
+		logb, err := os.ReadFile(filepath.Join(v.dir, "stub.log"))
+		require.NoError(t, err)
+		assert.NotContains(t, string(logb), "go build")
+	})
 }
 
 func TestVerifyLatestMismatch(t *testing.T) {

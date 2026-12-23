@@ -11,7 +11,7 @@ import (
 	"os"
 	"time"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	eppframe "github.com/riftcell/epp-test/pkg/epp/frame"
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
@@ -196,6 +196,10 @@ func (a *GenericEPPAdapter) sendLogin(_ context.Context) error {
 		return fmt.Errorf("marshal login: %w", err)
 	}
 
+	if se := a.validateOutgoing(payload); se != nil {
+		return se
+	}
+
 	if err := eppframe.WriteFrame(a.conn, payload); err != nil {
 		return fmt.Errorf("write login frame: %w", err)
 	}
@@ -251,6 +255,12 @@ func (a *GenericEPPAdapter) withConn(ctx context.Context, fn func(conn net.Conn)
 		// Only reconnect for transport errors (EOF, connection reset, IO timeout, etc.).
 		var eppErr *registrar.EPPError
 		if errors.As(err, &eppErr) {
+			return err
+		}
+		// Schema failures are client-side verdicts, not transport faults: the
+		// connection is still usable, so neither retry nor reconnect.
+		var schemaErr *registrar.SchemaError
+		if errors.As(err, &schemaErr) {
 			return err
 		}
 		// One reconnect attempt with 500ms backoff before retrying (D-04).

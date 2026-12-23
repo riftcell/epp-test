@@ -11,8 +11,10 @@ func cloneDomain(d *Domain) *Domain {
 	out.Statuses = slices.Clone(d.Statuses)
 	out.Contacts = slices.Clone(d.Contacts)
 	out.NS = slices.Clone(d.NS)
+	out.NSAttr = cloneHostAttrs(d.NSAttr)
 	out.DS = slices.Clone(d.DS)
 	out.Grace = slices.Clone(d.Grace)
+	out.LockAdded = slices.Clone(d.LockAdded)
 	if d.Transfer != nil {
 		t := *d.Transfer
 		out.Transfer = &t
@@ -21,7 +23,45 @@ func cloneDomain(d *Domain) *Domain {
 		g := *d.RGP
 		out.RGP = &g
 	}
+	if d.Quarantine != nil {
+		q := *d.Quarantine
+		out.Quarantine = &q
+	}
+	if d.Case != nil {
+		c := *d.Case
+		out.Case = &c
+	}
 	return &out
+}
+
+func cloneHostAttrs(in []HostAttr) []HostAttr {
+	if in == nil {
+		return nil
+	}
+	out := make([]HostAttr, len(in))
+	for i, a := range in {
+		out[i] = HostAttr{Name: a.Name, Addrs: slices.Clone(a.Addrs)}
+	}
+	return out
+}
+
+func hostAttrViews(in []HostAttr) []HostAttrView {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]HostAttrView, 0, len(in))
+	for _, a := range in {
+		v := HostAttrView{Name: a.Name}
+		for _, ip := range a.Addrs {
+			kind := "v4"
+			if ip.Is6() {
+				kind = "v6"
+			}
+			v.Addrs = append(v.Addrs, HostAddrView{IP: kind, Value: ip.String()})
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 func addRef[K comparable](m map[K]map[string]struct{}, key K, name string) {
@@ -105,17 +145,37 @@ func (r *Registry) view(d *Domain) DomainView {
 	} else if len(d.Grace) > 0 {
 		rgpStatuses = graceStatuses(d, r.clock.Now())
 	}
-	return DomainView{
+	statuses := DomainStatuses(d.Statuses, len(d.NS)+len(d.NSAttr))
+	v := DomainView{
 		RGPStatus: rgpStatus, RGPStatuses: rgpStatuses,
 		Name: d.Name, ROID: d.ROID, ClID: d.ClID, CrID: d.CrID, UpID: d.UpID,
 		CrDate: d.CrDate, UpDate: d.UpDate, ExDate: d.ExDate, TrDate: d.TrDate,
 		AuthInfo:   d.AuthInfo,
-		Statuses:   DomainStatuses(d.Statuses, len(d.NS)),
+		Statuses:   statuses,
 		Registrant: d.Registrant,
 		Contacts:   slices.Clone(d.Contacts),
 		NS:         ns,
+		NSAttr:     hostAttrViews(d.NSAttr),
 		DS:         slices.Clone(d.DS), MaxSigLife: d.MaxSigLife,
+		ScheduledDelete: d.DelDate,
+		Withdrawn:       d.Withdrawn, ZD: d.ZD,
 	}
+	if r.scheduledDeleteLocks && !d.DelDate.IsZero() && !slices.Contains(v.Statuses, "pendingDelete") {
+		// Derived, never stored: a scheduled delete shows pendingDelete in place of ok.
+		v.Statuses = slices.DeleteFunc(v.Statuses, func(s string) bool { return s == "ok" })
+		v.Statuses = append(v.Statuses, "pendingDelete")
+		slices.Sort(v.Statuses)
+	}
+	v.Case = caseView(d)
+	if d.Quarantine != nil {
+		v.Quarantined = true
+		v.QuarantineStart, v.QuarantineEnd = d.Quarantine.Start, d.Quarantine.End
+		if !slices.Contains(v.Statuses, "serverHold") {
+			v.Statuses = append(v.Statuses, "serverHold")
+			slices.Sort(v.Statuses)
+		}
+	}
+	return v
 }
 
 func sortContacts(cs []DomainContact) {

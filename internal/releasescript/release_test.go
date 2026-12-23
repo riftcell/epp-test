@@ -137,7 +137,7 @@ func newRepo(t *testing.T, extraTools ...string) *repo {
 	script, err := os.ReadFile("../../scripts/release.sh")
 	require.NoError(t, err)
 	r.write(t, "scripts/release.sh", string(script), 0o755)
-	for _, name := range []string{"release-info.sh", "dockerhub-overview.sh"} {
+	for _, name := range []string{"release-info.sh", "dockerhub-overview.sh", "eppmock-tag-guard.sh"} {
 		body, rerr := os.ReadFile("../../scripts/" + name)
 		require.NoError(t, rerr)
 		r.write(t, "scripts/"+name, string(body), 0o755)
@@ -146,8 +146,12 @@ func newRepo(t *testing.T, extraTools ...string) *repo {
 	r.write(t, "testcontainers/eppmock/version.go", versionGo, 0o644)
 	r.write(t, "CHANGELOG.md", "# Changelog\n\n## v1.3.0 - 2026-12-14\n\n- release body line\n", 0o644)
 	r.write(t, "docs/release-notes/v1.3.0.md", "# v1.3.0\n", 0o644)
+	r.write(t, "testcontainers/eppmock/go.mod",
+		"module github.com/riftcell/epp-test/testcontainers/eppmock\n\ngo 1.26\n\nrequire github.com/riftcell/epp-test v1.2.0\n", 0o644)
 	r.commitAll(t, "initial")
 	r.git(t, "push", "-q", "-u", "origin", "main")
+	// The guard needs the required root tag on origin; push it without creating a local tag.
+	r.git(t, "push", "-q", "origin", "HEAD:refs/tags/v1.2.0")
 	return r
 }
 
@@ -256,7 +260,7 @@ func TestLocalDryRunPrintsStepsInOrder(t *testing.T) {
 		"dry run complete: nothing was changed",
 	)
 	assert.Contains(t, res.stdout, "gh run cancel (release.yml run for v1.3.0)")
-	assert.Empty(t, strings.TrimSpace(r.git(t, "tag", "--list")), "dry run must not create tags")
+	assert.Equal(t, "v1.2.0", strings.TrimSpace(r.git(t, "tag", "--list")), "dry run must not create tags beyond the fixture root tag")
 }
 
 func TestDryRunSkipsExistingRemoteTag(t *testing.T) {
@@ -288,7 +292,7 @@ func TestDefaultFlowDryRun(t *testing.T) {
 	for _, bad := range []string{"make docker-release", "make docker-push", "testcontainers/eppmock/v", "gh release create"} {
 		assert.NotContains(t, res.stdout, bad)
 	}
-	assert.Empty(t, strings.TrimSpace(r.git(t, "tag", "--list")), "dry run must not create tags")
+	assert.Equal(t, "v1.2.0", strings.TrimSpace(r.git(t, "tag", "--list")), "dry run must not create tags beyond the fixture root tag")
 }
 
 func TestRCAccepted(t *testing.T) {

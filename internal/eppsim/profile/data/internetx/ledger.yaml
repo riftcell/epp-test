@@ -84,3 +84,122 @@ rules:
       url: https://github.com/InterNetX/epp-schema-files
       section: "ext_domainrobot.xsd (all contactType children minOccurs=0)"
       retrieved: 2026-12-11
+  - id: internetx.lifecycle.add-grace
+    confidence: guess
+    description: "Mock addPeriod is 5 days under --lifecycle-defaults (gTLD-style as described by InterNetX); the InterNetX page does not state the add grace length."
+    source:
+      url: https://snapshot.internetx.com/domain-renewals-this-is-to-do/
+      section: "add grace length not published"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.renew-grace
+    confidence: guess
+    description: "Mock renew grace is 5 days under --lifecycle-defaults (ICANN style); InterNetX publishes no renew grace length."
+    source:
+      url: https://snapshot.internetx.com/domain-renewals-this-is-to-do/
+      section: "renew grace not published"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.autorenew-grace
+    confidence: inferred
+    description: "Mock autoRenewPeriod is 30 days under --lifecycle-defaults (gTLD-style as described by InterNetX: 30-day Auto-Renew Grace Period). 45 days is the ICANN maximum and the mock's built-in default without --lifecycle-defaults."
+    source:
+      url: https://snapshot.internetx.com/domain-renewals-this-is-to-do/
+      section: "Auto-Renew Grace Period"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.transfer-grace
+    confidence: guess
+    description: "Mock transferPeriod is 5 days under --lifecycle-defaults (ICANN style)."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc3915#section-2.1
+      section: "RFC 3915 section 2.1"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.exdate-mode
+    confidence: inferred
+    description: "At exDate the domain auto-renews under --lifecycle-defaults (gTLD-style as described by InterNetX)."
+    source:
+      url: https://snapshot.internetx.com/domain-renewals-this-is-to-do/
+      section: "Auto-Renew Grace Period"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.transfer-lock
+    confidence: guess
+    description: "Mock applies a 60 day lock after create or transfer under --lifecycle-defaults; ICANN inter-registrar policy, TLD-dependent, not found in InterNetX documentation."
+    source:
+      url: https://www.icann.org/resources/pages/transfer-policy-2016-06-01-en
+      section: "Section II.C.2, 60 days after initial registration or transfer"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.transfer-window
+    confidence: guess
+    description: "Mock auto-approves a pending transfer after 5 days under --lifecycle-defaults (gTLD auto-ack); not found in InterNetX documentation."
+    source:
+      url: https://www.icann.org/resources/pages/transfer-policy-2016-06-01-en
+      section: "Transfer policy, auto-ack of pending transfers"
+      retrieved: 2026-12-22
+  - id: internetx.lifecycle.rgp
+    confidence: inferred
+    description: "Mock redemptionPeriod 30 days and pendingDelete 5 days under --lifecycle-defaults (gTLD-style as described by InterNetX; matches RFC 3915 and the ICANN model)."
+    source:
+      url: https://snapshot.internetx.com/domain-renewals-this-is-to-do/
+      section: "Redemption Grace Period, Pending Delete Phase"
+      retrieved: 2026-12-22
+  - id: internetx.hostattr.default
+    confidence: guess
+    description: "Under --lifecycle-defaults the mock accepts inline nameservers (hostAttr) for InterNetX; no registry source found for which nameserver form InterNetX supports. RFC 5731 section 1.1 says a server should use one nameserver form consistently; the mock deliberately accepts both hostObj and hostAttr (never mixed on one domain) so clients can exercise either. Fix: OBJ-09."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc5731#section-1.1
+      section: "RFC 5731 domain:ns, no registry source found"
+      retrieved: 2026-12-22
+  - id: internetx.restore.mode
+    confidence: guess
+    description: "The built-in restore mode stays report (two-step request then report); which restore mode InterNetX supports is not documented in any source found. RFC 3915 allows both request-only and two-step restore; --restore-mode=request selects the former."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc5731#section-1.1
+      section: "RFC 3915 restore, no registry source found"
+      retrieved: 2026-12-22
+  - id: internetx.transfer.domaintransfer
+    confidence: guess
+    description: "A transfer request may carry domainrobot:domaintransfer (ns, registrant, contact, nsEntry; shape per the vendored XSD domainTransferType). Structure errors get 2001, value syntax errors 2005; referenced objects are not looked up at request time. When the transfer completes (auto-approve, immediate, explicit approve, pending-action approve) ns replaces the nameservers and registrant and contact replace the old ones for the gaining registrar; what InterNetX really does with the payload is not documented, so apply semantics are a guess. Any part that cannot be applied (missing or foreign object, bad nameserver count) is skipped and the transfer still completes. A hostAttr-form ns is skipped when the hostAttr option is off. nsEntry is stored and shown in /state only, with no effect on the domain. Fix: PROF-23."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd domainTransferType (commit eca5525)"
+      retrieved: 2026-12-22
+  - id: internetx.transfer.nackreason
+    confidence: guess
+    description: "A transfer reject may carry domainrobot:domain/nackReason, an unsignedShort restricted to 1..6 in the XSD (other values get 2005, absent is fine); the meaning of the six values is not documented. The mock records the value and appends it as ' (nackReason N)' to the default reject poll text. The domainrobot poll message format itself is not modelled here. Fix: PROF-23."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd domainType/nackReason (commit eca5525)"
+      retrieved: 2026-12-22
+  - id: internetx.verification.notify
+    confidence: inferred
+    description: "Verification case poll messages carry domainrobot:caseVerificationNotify with the domain name, deletionDate and deactivationDate and a fixed providerName. The shape comes from the XSD; when the registry sends it is not documented. Envelope values are fixed profile data."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "src/main/resources/xsd/ext_domainrobot.xsd caseVerificationNotifyType / verificationType"
+      retrieved: 2026-12-22
+  - id: internetx.poll.verification
+    confidence: guess
+    description: "Wording of the verification case open, hold, close and delete poll messages."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "no message text published"
+      retrieved: 2026-12-22
+  - id: internetx.transfer.foa3
+    confidence: guess
+    description: "With poll format profile, a transfer request message carries domainrobot:foa3Notify (domain, providerName, transferStart, gainingRegistrar). The XSD defines the element; no source says when InterNetX sends it, so it is attached to transfer-request messages only."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd foa3NotifyType"
+      retrieved: 2026-12-22
+  - id: internetx.pollformat.job
+    confidence: guess
+    description: "With poll format profile, other mapped classes keep their RFC resData and gain a domainrobot:job extension with a generated svTRID only; the XSD's jobID, jobType, jobAction, jobObject and the miscData trigger values have no source and are omitted. Fix: EVT-10."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd jobType"
+      retrieved: 2026-12-22
+  - id: internetx.pollformat.default
+    confidence: guess
+    description: "--lifecycle-defaults turns the profile poll format on for internetx; no InterNetX source states which messages carry the extension. Fix: EVT-10."
+    source:
+      url: https://github.com/InterNetX/epp-schema-files
+      section: "ext_domainrobot.xsd"
+      retrieved: 2026-12-22

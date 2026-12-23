@@ -10,6 +10,7 @@ import (
 	gorri "github.com/DENICeG/go-rriclient/pkg/rri"
 
 	"github.com/riftcell/epp-test/pkg/config"
+	adminclient "github.com/riftcell/epp-test/pkg/mock/admin"
 	"github.com/riftcell/epp-test/pkg/registrar"
 )
 
@@ -272,12 +273,17 @@ func (a *RRIAdapter) RenewDomain(_ context.Context, _ string, _ int) (registrar.
 // TransferDomain maps transfer operations to DENIC RRI equivalents.
 //
 // Operation mapping:
-//   - "request" → TRANSIT query (rri.NewTransitDomainQuery, disconnect=false)
-//   - "authinfo1" → CREATE-AUTHINFO1 (creates an authorization code with 5-day expiry)
-//   - "authinfo2" → CREATE-AUTHINFO2 (redeems the authorization code for the incoming registrar)
+//   - "request" → TRANSIT (convenience mapping; moves the domain to DENIC
+//     administration, it is NOT an EPP transfer request). req.Disconnect is passed through.
+//   - "authinfo1" → CREATE-AUTHINFO1 (client-chosen code, hashed with SHA-256 by
+//     go-rriclient, max 30 days). Expiry from req.AuthInfoExpire, default now + 5 days.
+//   - "authinfo2" → CREATE-AUTHINFO2 (DENIC generates the code and mails it to the
+//     holder; any RegAcc may request). With cfg.AdminURL set, the code is read back
+//     from the mock admin API and returned in DomainResult.AuthInfo.
+//   - "chprov" → CHPROV (provider change with AuthInfo1 or AuthInfo2), carrying the
+//     gaining RegAcc's holders, general request, abuse contact, nameservers and DNSKEYs.
 //   - all other ops → *EPPError{Code: 2101, command not implemented}
 func (a *RRIAdapter) TransferDomain(ctx context.Context, req registrar.DomainTransferRequest) (registrar.DomainResult, error) {
-	_ = ctx
 	ace, err := registrar.NormalizeToACE(req.Name)
 	if err != nil {
 		return registrar.DomainResult{}, err //nolint:wrapcheck // *EPPError{Code:2005} carries full context
@@ -285,8 +291,7 @@ func (a *RRIAdapter) TransferDomain(ctx context.Context, req registrar.DomainTra
 	req.Name = ace
 	switch req.Op {
 	case "request":
-		// TRANSIT: initiate domain transfer; disconnect=false means the domain stays connected.
-		resp, err := a.client.SendQuery(gorri.NewTransitDomainQuery(req.Name, false))
+		resp, err := a.client.SendQuery(gorri.NewTransitDomainQuery(req.Name, req.Disconnect))
 		if err != nil {
 			return registrar.DomainResult{}, fmt.Errorf("rri: transit domain %q: %w", req.Name, err)
 		}
@@ -296,8 +301,18 @@ func (a *RRIAdapter) TransferDomain(ctx context.Context, req registrar.DomainTra
 		return registrar.DomainResult{Name: req.Name}, nil
 
 	case "authinfo1":
-		// CREATE-AUTHINFO1: generate an auth code valid for 5 days.
 		expiry := time.Now().Add(5 * 24 * time.Hour)
+		if req.AuthInfoExpire != "" {
+			d, perr := parseExpireDate(req.AuthInfoExpire)
+			if perr != nil {
+				return registrar.DomainResult{}, &registrar.EPPError{
+					Code:    2005,
+					Message: fmt.Sprintf("invalid auth_info_expire %q: want YYYY-MM-DD or YYYYMMDD", req.AuthInfoExpire),
+					Command: "domain:transfer/authinfo1",
+				}
+			}
+			expiry = d
+		}
 		resp, err := a.client.SendQuery(gorri.NewCreateAuthInfo1Query(req.Name, req.AuthInfo, expiry))
 		if err != nil {
 			return registrar.DomainResult{}, fmt.Errorf("rri: create-authinfo1 %q: %w", req.Name, err)
@@ -308,7 +323,6 @@ func (a *RRIAdapter) TransferDomain(ctx context.Context, req registrar.DomainTra
 		return registrar.DomainResult{Name: req.Name}, nil
 
 	case "authinfo2":
-		// CREATE-AUTHINFO2: incoming registrar redeems the auth code.
 		resp, err := a.client.SendQuery(gorri.NewCreateAuthInfo2Query(req.Name))
 		if err != nil {
 			return registrar.DomainResult{}, fmt.Errorf("rri: create-authinfo2 %q: %w", req.Name, err)
@@ -316,15 +330,87 @@ func (a *RRIAdapter) TransferDomain(ctx context.Context, req registrar.DomainTra
 		if err := respToError(resp, "domain:transfer/authinfo2"); err != nil {
 			return registrar.DomainResult{}, err
 		}
+		res := registrar.DomainResult{Name: req.Name}
+		if a.cfg.AdminURL != "" {
+			ai, err := adminclient.New(a.cfg.AdminURL, a.cfg.AdminToken).RRIAuthInfo2(ctx, req.Name)
+			if err != nil {
+				return registrar.DomainResult{}, fmt.Errorf("rri: read authinfo2 %q from admin API: %w", req.Name, err)
+			}
+			res.AuthInfo = ai.Code
+		}
+		return res, nil
+
+	case "chprov":
+		data := gorri.DomainData{NameServers: req.Nameservers}
+		var herr error
+		if data.HolderHandles, herr = parseHandles(req.Holders...); herr != nil {
+			return registrar.DomainResult{}, herr
+		}
+		if req.GeneralRequest != "" {
+			if data.GeneralRequestHandles, herr = parseHandles(req.GeneralRequest); herr != nil {
+				return registrar.DomainResult{}, herr
+			}
+		}
+		if req.AbuseContact != "" {
+			if data.AbuseContactHandles, herr = parseHandles(req.AbuseContact); herr != nil {
+				return registrar.DomainResult{}, herr
+			}
+		}
+		var q *gorri.Query
+		if len(req.Dnskeys) == 0 {
+			q = gorri.NewChangeProviderQuery(req.Name, req.AuthInfo, data)
+		} else {
+			fields := gorri.NewQueryFieldList()
+			gorri.PutDomainToQueryFields(&fields, req.Name)
+			data.PutToQueryFields(&fields)
+			fields.Add(gorri.QueryFieldNameAuthInfo, req.AuthInfo)
+			// go-rriclient has no typed DNSKEY support; use the literal field name.
+			fields.Add(gorri.QueryFieldName("dnskey"), req.Dnskeys...)
+			q = gorri.NewQuery(gorri.LatestVersion, gorri.ActionChangeProvider, fields, nil)
+		}
+		resp, err := a.client.SendQuery(q)
+		if err != nil {
+			return registrar.DomainResult{}, fmt.Errorf("rri: chprov %q: %w", req.Name, err)
+		}
+		if err := respToError(resp, "domain:transfer/chprov"); err != nil {
+			return registrar.DomainResult{}, err
+		}
 		return registrar.DomainResult{Name: req.Name}, nil
 
 	default:
 		return registrar.DomainResult{}, &registrar.EPPError{
 			Code:    2101,
-			Message: fmt.Sprintf("transfer op %q not implemented in DENIC RRI", req.Op),
+			Message: fmt.Sprintf("transfer op %q not implemented in DENIC RRI (supported: request, authinfo1, authinfo2, chprov)", req.Op),
 			Command: "domain:transfer",
 		}
 	}
+}
+
+// parseExpireDate parses YYYY-MM-DD or YYYYMMDD as midnight UTC.
+func parseExpireDate(v string) (time.Time, error) {
+	for _, layout := range []string{"2006-01-02", "20060102"} {
+		if t, err := time.Parse(layout, v); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid date %q", v)
+}
+
+// parseHandles parses DENIC handles, reporting failures as *EPPError{2005}.
+func parseHandles(ids ...string) ([]gorri.DenicHandle, error) {
+	var out []gorri.DenicHandle
+	for _, id := range ids {
+		h, err := gorri.ParseDenicHandle(id)
+		if err != nil {
+			return nil, &registrar.EPPError{
+				Code:    2005,
+				Message: fmt.Sprintf("invalid handle %q: %v", id, err),
+				Command: "domain:transfer/chprov",
+			}
+		}
+		out = append(out, h)
+	}
+	return out, nil
 }
 
 // CheckContact checks whether one or more contact handles exist in DENIC RRI.

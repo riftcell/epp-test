@@ -20,4 +20,14 @@
 // dial hook accepts a generic connection interface), and NewMockRRIServerTLS
 // listens over TLS with a self-signed certificate (for clients whose dial
 // hook requires a concrete *tls.Conn, such as wcs-externalapi's rri.Client).
+//
+// # Stateful mode
+//
+// NewSimServer starts a stateful simulator instead of a scripted one: it keeps domains and contacts, runs the
+// redemption and failed-domain lifecycles on a virtual clock, and applies the same fault engine, frame cap and
+// idle timeout as the mock-rri-server binary. Options select a preset (WithPreset("denic-test")), seed data, users,
+// failing name servers and an admin API (WithAdmin). The behaviour is documentation-based, not OT&E-verified.
+//
+//	srv := rri.NewSimServer(t, rri.WithPreset("denic-test"))
+//	addr := srv.Addr()
 package rri

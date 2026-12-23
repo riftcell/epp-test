@@ -23,6 +23,19 @@ type Seed struct {
 	// ContactTransfers are pending contact transfers (requires contact transfer mode).
 	ContactTransfers []ContactTransfer `yaml:"contactTransfers,omitempty" json:"contactTransfers,omitempty"`
 	Messages         []Message         `yaml:"messages,omitempty" json:"messages,omitempty"`
+	// Pending lists pending actions awaiting approval. It is emitted by /state for visibility and accepted but
+	// ignored on load, so a state export can be fed back as a seed.
+	Pending []PendingInfo `yaml:"pending,omitempty" json:"pending,omitempty"`
+}
+
+// PendingInfo is one pending action in a state export.
+type PendingInfo struct {
+	Domain    string   `yaml:"domain" json:"domain"`
+	Kind      string   `yaml:"kind" json:"kind"`
+	Requester string   `yaml:"requester" json:"requester"`
+	ClTRID    string   `yaml:"clTRID,omitempty" json:"clTRID,omitempty"`
+	SvTRID    string   `yaml:"svTRID,omitempty" json:"svTRID,omitempty"`
+	At        DateSpec `yaml:"at,omitempty" json:"at,omitempty"`
 }
 
 // ClockInfo is the informational clock block.
@@ -109,10 +122,46 @@ type Domain struct {
 	Registrant string          `yaml:"registrant,omitempty" json:"registrant,omitempty"`
 	Contacts   []DomainContact `yaml:"contacts,omitempty" json:"contacts,omitempty"`
 	NS         []string        `yaml:"ns,omitempty" json:"ns,omitempty"`
-	DSData     []DSData        `yaml:"dsData,omitempty" json:"dsData,omitempty"`         // secDNS-1.1 dsData (RFC 5910 element names)
-	MaxSigLife int             `yaml:"maxSigLife,omitempty" json:"maxSigLife,omitempty"` // seconds; requires dsData
-	RGP        *RGP            `yaml:"rgp,omitempty" json:"rgp,omitempty"`               // RGP sub-state; requires pendingDelete and --rgp
-	Grace      []GraceWindow   `yaml:"grace,omitempty" json:"grace,omitempty"`           // active grace windows; requires --rgp --grace
+	// NSAttr lists inline nameservers (hostAttr form); requires --host-attr and excludes ns.
+	NSAttr []HostAttr `yaml:"nsAttr,omitempty" json:"nsAttr,omitempty"`
+	// Withdrawn marks a domain withdrawn to the profile's pseudo-registrar (nic.at); clID must be that registrar.
+	// ZD is the zd flag given with the withdraw and requires withdrawn.
+	Withdrawn  bool          `yaml:"withdrawn,omitempty" json:"withdrawn,omitempty"`
+	ZD         *bool         `yaml:"zd,omitempty" json:"zd,omitempty"`
+	DSData     []DSData      `yaml:"dsData,omitempty" json:"dsData,omitempty"`         // secDNS-1.1 dsData (RFC 5910 element names)
+	MaxSigLife int           `yaml:"maxSigLife,omitempty" json:"maxSigLife,omitempty"` // seconds; requires dsData
+	RGP        *RGP          `yaml:"rgp,omitempty" json:"rgp,omitempty"`               // RGP sub-state; requires pendingDelete and --rgp
+	Grace      []GraceWindow `yaml:"grace,omitempty" json:"grace,omitempty"`           // active grace windows; requires --rgp --grace
+	// ScheduledDelete is a EURid scheduled delete date; excludes pendingDelete. Quarantine marks a quarantined domain;
+	// requires pendingDelete and --quarantine, excludes rgp and scheduledDelete.
+	ScheduledDelete DateSpec        `yaml:"scheduledDelete,omitempty" json:"scheduledDelete,omitempty"`
+	Quarantine      *SeedQuarantine `yaml:"quarantine,omitempty" json:"quarantine,omitempty"`
+	// Case is an open verification case; excludes pendingDelete, rgp and quarantine.
+	Case *SeedCase `yaml:"case,omitempty" json:"case,omitempty"`
+	// RegistryLock marks the domain registry locked; the three lock statuses must be listed in Statuses and are all
+	// owned unless RegistryLockOwned names a subset (statuses that pre-existed the lock are then not owned).
+	RegistryLock      bool     `yaml:"registryLock,omitempty" json:"registryLock,omitempty"`
+	RegistryLockOwned []string `yaml:"registryLockOwned,omitempty" json:"registryLockOwned,omitempty"`
+	// Suspended marks the domain suspended; serverHold must be listed in Statuses. HoldPreset means serverHold
+	// pre-existed the suspension, so reinstate leaves it.
+	Suspended  bool `yaml:"suspended,omitempty" json:"suspended,omitempty"`
+	HoldPreset bool `yaml:"holdPreset,omitempty" json:"holdPreset,omitempty"`
+}
+
+// SeedCase is an open verification case. Held means the serverHold step has run; HoldAdded that the case owns
+// serverHold (it must then be listed in the domain statuses).
+type SeedCase struct {
+	Opened       DateSpec `yaml:"opened,omitempty" json:"opened,omitempty"`
+	Deactivation DateSpec `yaml:"deactivation" json:"deactivation"`
+	Deletion     DateSpec `yaml:"deletion" json:"deletion"`
+	Held         bool     `yaml:"held,omitempty" json:"held,omitempty"`
+	HoldAdded    bool     `yaml:"hold_added,omitempty" json:"hold_added,omitempty"`
+}
+
+// SeedQuarantine is a domain's quarantine window; Start defaults to deleteAt and End to Start plus the configured duration.
+type SeedQuarantine struct {
+	Start DateSpec `yaml:"start,omitempty" json:"start,omitempty"`
+	End   DateSpec `yaml:"end,omitempty" json:"end,omitempty"`
 }
 
 // GraceWindow is an active grace window; Type is addPeriod, renewPeriod, autoRenewPeriod or transferPeriod.
@@ -142,12 +191,31 @@ type DomainContact struct {
 	ID   string `yaml:"id" json:"id"`
 }
 
+// HostAttr is one inline nameserver with optional glue addresses.
+type HostAttr struct {
+	Name  string   `yaml:"name" json:"name"`
+	Addrs []string `yaml:"addrs,omitempty" json:"addrs,omitempty"`
+}
+
+// TransferExt is the vendor payload stored with a pending transfer (internetx domaintransfer).
+type TransferExt struct {
+	NS         []string        `yaml:"ns,omitempty" json:"ns,omitempty"`
+	NSAttr     []HostAttr      `yaml:"nsAttr,omitempty" json:"nsAttr,omitempty"`
+	Registrant string          `yaml:"registrant,omitempty" json:"registrant,omitempty"`
+	Contacts   []DomainContact `yaml:"contacts,omitempty" json:"contacts,omitempty"`
+	NSEntry    []string        `yaml:"nsEntry,omitempty" json:"nsEntry,omitempty"`
+}
+
 // Transfer is a pending transfer; Period is "1y".."10y" or "12m".."120m" (default 1y).
 type Transfer struct {
 	Domain string   `yaml:"domain" json:"domain"`
 	To     string   `yaml:"to,omitempty" json:"to,omitempty"` // gaining clID
 	ReDate DateSpec `yaml:"reDate,omitempty" json:"reDate,omitempty"`
 	Period string   `yaml:"period,omitempty" json:"period,omitempty"`
+	// Ext is the vendor transfer payload applied when the transfer completes; NackReason is a vendor reject
+	// reason 1..6 recorded with the request.
+	Ext        *TransferExt `yaml:"ext,omitempty" json:"ext,omitempty"`
+	NackReason int          `yaml:"nackReason,omitempty" json:"nackReason,omitempty"`
 }
 
 // ContactTransfer is a pending contact transfer.
@@ -164,6 +232,7 @@ type Message struct {
 	QDate    DateSpec      `yaml:"qDate,omitempty" json:"qDate,omitempty"`
 	Msg      string        `yaml:"msg,omitempty" json:"msg,omitempty"`
 	ResData  string        `yaml:"resData,omitempty" json:"resData,omitempty"` // raw XML, trusted
+	Ext      string        `yaml:"ext,omitempty" json:"ext,omitempty"`         // raw extension XML, trusted
 	Transfer *TransferData `yaml:"transfer,omitempty" json:"transfer,omitempty"`
 	Pan      *PanData      `yaml:"panData,omitempty" json:"panData,omitempty"`
 }
@@ -173,6 +242,8 @@ type PanData struct {
 	Name   string   `yaml:"name" json:"name"`
 	Result bool     `yaml:"result" json:"result"`
 	Date   DateSpec `yaml:"date,omitempty" json:"date,omitempty"`
+	ClTRID string   `yaml:"clTRID,omitempty" json:"clTRID,omitempty"`
+	SvTRID string   `yaml:"svTRID,omitempty" json:"svTRID,omitempty"`
 }
 
 // TransferData is the trnData payload of a transfer poll message.

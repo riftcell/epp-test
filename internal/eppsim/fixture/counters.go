@@ -24,6 +24,15 @@ func (c *Counters) Reset() {
 	c.n = map[int]map[string]int{}
 }
 
+// ResetKey zeroes the counters of one scope key (a registrar login) and leaves every other key untouched.
+func (c *Counters) ResetKey(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, m := range c.n {
+		delete(m, key)
+	}
+}
+
 // incLocked increments and returns the count for fixture i and key. The caller holds c.mu.
 func (c *Counters) incLocked(i int, key string) int {
 	if c.n == nil {

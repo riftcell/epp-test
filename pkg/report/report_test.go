@@ -223,3 +223,21 @@ func TestWrite_DefaultFormats(t *testing.T) {
 
 	_ = strings.Contains // suppress unused import warning
 }
+
+func TestStepWarningsRendered(t *testing.T) {
+	results := testResults()
+	results[0].Steps[0].Warnings = []string{"epp schema request: name: too short"}
+	var buf bytes.Buffer
+	require.NoError(t, writeText(&buf, results))
+	assert.Contains(t, buf.String(), "WARN step=check_avail warning=epp schema request: name: too short")
+	buf.Reset()
+	require.NoError(t, writeJUnit(&buf, results))
+	assert.Contains(t, buf.String(), "<system-out>epp schema request: name: too short</system-out>")
+	buf.Reset()
+	require.NoError(t, writeJSON(&buf, results))
+	assert.Contains(t, buf.String(), `"Warnings"`)
+	// no warnings: key omitted
+	buf.Reset()
+	require.NoError(t, writeJSON(&buf, testResults()))
+	assert.NotContains(t, buf.String(), `"Warnings"`)
+}

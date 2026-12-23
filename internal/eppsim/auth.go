@@ -173,3 +173,24 @@ func (a *authStore) reset() {
 		a.current[k] = v
 	}
 }
+
+// isStrict reports whether credentials are enforced.
+func (a *authStore) isStrict() bool { return a.strict }
+
+// set adds or overwrites the current password for id; configured is untouched so a reset restores it.
+func (a *authStore) set(id, pw string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.current[id] = pw
+}
+
+// resetOne restores one login to its configured password; a login that was only added at runtime disappears.
+func (a *authStore) resetOne(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if pw, ok := a.configured[id]; ok {
+		a.current[id] = pw
+		return
+	}
+	delete(a.current, id)
+}

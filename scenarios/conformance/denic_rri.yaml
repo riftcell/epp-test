@@ -1,7 +1,8 @@
 # CONF-05: DENIC RRI domain conformance scenario.
 # Validates DENIC RRI-specific domain operations (not EPP XML).
-# TransferDomain op mapping: request→TRANSIT, authinfo1→CREATE-AUTHINFO1, authinfo2→CREATE-AUTHINFO2
-# (per STATE decision 03-04). Only runs against the denic registrar.
+# TransferDomain op mapping: request→TRANSIT (moves the domain to DENIC administration),
+# authinfo1→CREATE-AUTHINFO1, authinfo2→CREATE-AUTHINFO2 (DENIC generates the code and mails it to
+# the holder), chprov→CHPROV. Only runs against the denic registrar.
 
 name: denic_rri
 rfc: "DENIC RRI domain operations"
@@ -17,7 +18,7 @@ steps:
     expect:
       code: 1000
 
-  # op=request maps to TRANSIT per RRIAdapter.TransferDomain (STATE 03-04).
+  # op=request maps to TRANSIT per RRIAdapter.TransferDomain (moves the domain to DENIC administration).
   - name: transit
     op: transfer_domain
     params:
@@ -36,7 +37,7 @@ steps:
     expect:
       code: 1000
 
-  # op=authinfo2 maps to CREATE-AUTHINFO2 (incoming registrar redeems auth code).
+  # op=authinfo2 maps to CREATE-AUTHINFO2 (DENIC generates a code and mails it to the holder).
   - name: authinfo2
     op: transfer_domain
     params:

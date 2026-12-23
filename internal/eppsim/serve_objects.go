@@ -23,13 +23,13 @@ func (s *Server) objectSpec(sess *session, res command.Result, frame []byte) (sp
 		}
 		return result.Spec{Code: result.CodeSuccess, ResData: chkData("domain", command.NSDomain, "name", results), Ext: ext}, true
 	case "domain:create":
-		return s.domainCreate(sess, frame), true
+		return s.domainCreate(sess, res, frame), true
 	case "domain:info":
 		return s.domainInfo(sess, frame), true
 	case "domain:update":
-		return s.domainUpdate(sess, frame), true
+		return s.domainUpdate(sess, res, frame), true
 	case "domain:renew":
-		return s.domainRenew(sess, frame), true
+		return s.domainRenew(sess, res, frame), true
 	case "domain:delete":
 		return s.domainDelete(sess, frame), true
 	case "contact:check":

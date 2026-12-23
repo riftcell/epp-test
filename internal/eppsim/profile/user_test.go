@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/riftcell/epp-test/internal/eppsim/store"
 )
 
 func TestUserMinimal(t *testing.T) {
@@ -201,4 +203,46 @@ func TestUserLoadFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("name: acme\n#"+strings.Repeat("x", MaxUserProfileFile)), 0o600))
 	_, err = LoadFile(path)
 	assert.Error(t, err)
+}
+
+func TestUserDefaultsNone(t *testing.T) {
+	y := `name: acme
+defaults:
+  add_grace: none
+  renew_grace: NONE
+  auto_renew_grace: none
+  transfer_grace: none
+  transfer_lock: none
+  delete_grace: none
+`
+	p, err := ParseUser("t", []byte(y))
+	require.NoError(t, err)
+	l := p.Defaults().Lifecycle
+	require.NotNil(t, l)
+	for name, v := range map[string]*time.Duration{"add": l.AddGrace, "renew": l.RenewGrace, "autorenew": l.AutoRenewGrace,
+		"transfer": l.TransferGrace, "lock": l.TransferLock, "delete": l.DeleteGrace} {
+		require.NotNil(t, v, name)
+		assert.Equal(t, store.DurationNone, *v, name)
+	}
+}
+
+func TestUserDefaultsNoneStillRejectsZeroAndNegative(t *testing.T) {
+	_, err := ParseUser("t", []byte("name: acme\ndefaults:\n  add_grace: 0\n"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "is out of range")
+	_, err = ParseUser("t", []byte("name: acme\ndefaults:\n  add_grace: -5s\n"))
+	require.Error(t, err)
+	_, err = ParseUser("t", []byte("name: acme\ndefaults:\n  add_grace: abc\n"))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), `defaults.add_grace "abc" is not a duration`)
+	p, err := ParseUser("t", []byte("name: acme\ndefaults:\n  transfer_lock: 0\n"))
+	require.NoError(t, err)
+	assert.Equal(t, time.Duration(0), *p.Defaults().Lifecycle.TransferLock)
+}
+
+func TestUserPollFormatKey(t *testing.T) {
+	_, err := ParseUser("t.yaml", []byte("name: acme\ndefaults:\n  poll_format: profile\n"))
+	require.NoError(t, err)
+	_, err = ParseUser("t.yaml", []byte("name: acme\ndefaults:\n  poll_format: nonsense\n"))
+	require.ErrorContains(t, err, "defaults.poll_format")
 }

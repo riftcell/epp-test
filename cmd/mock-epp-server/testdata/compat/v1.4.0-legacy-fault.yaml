@@ -1,0 +1,18 @@
+connect_delay: 150ms
+response_delay: 20ms
+login_mode: flap
+login_fail_count: 2
+disconnect_at: post-greeting
+disconnect_after: 7
+malformed_frame: invalid_xml
+fault_mismatch: domain:create
+per_op:
+  - match: domain:check
+    delay: 300ms
+  - match: host:create
+    mismatch: true
+  - match: poll
+    disconnect: true
+  - match: "<domain:name>fail.example"
+    delay: 1s
+    result_code: 2400

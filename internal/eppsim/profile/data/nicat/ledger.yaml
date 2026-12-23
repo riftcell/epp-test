@@ -65,11 +65,32 @@ rules:
       retrieved: 2026-12-11
   - id: nicat.verification.status.mapping
     confidence: inferred
-    description: "The stored report sets the status: success -> verified, failure -> failed, no report -> none. pending/serverHold timers are not modelled."
+    description: "The stored report sets the status: success -> verified, failure -> failed, no report -> none. A case status (pending or serverHold) of an open verification case on a domain of the registrant overrides the report result."
     source:
       url: https://github.com/nic-at/epp-verification-extension
       section: "XSD infData status (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
       retrieved: 2026-12-11
+  - id: nicat.verification.case.defaults
+    confidence: documented
+    description: "A verification case puts the domain on serverHold 21 days after opening and deletes it 30 days after the hold (opening plus 51 days). The 30 days after the hold is a reading of the published schedule."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "README v1.1 and the nic.at NIS 2 verification page"
+      retrieved: 2026-12-22
+  - id: nicat.verification.case.info
+    confidence: inferred
+    description: "While a case is open, domain info and the registrant's contact info show verification status pending (before the hold) or serverHold, with actionDate. The actionDate position inside the contact infData is unverified."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "README v1.1 domain info example"
+      retrieved: 2026-12-22
+  - id: nicat.verification.case.poll
+    confidence: guess
+    description: "Wording of the case open, hold, close and delete poll messages."
+    source:
+      url: https://github.com/nic-at/epp-verification-extension
+      section: "no message text published"
+      retrieved: 2026-12-22
   - id: nicat.verification.info.contact
     confidence: documented
     description: "contact:info returns infData with the stored report (receivedDate, clID) and status."
@@ -84,3 +105,101 @@ rules:
       url: https://github.com/nic-at/epp-verification-extension
       section: "README v1.1 update example (commit 8db7c51974fe21dc42494f0851f12dab783603d2)"
       retrieved: 2026-12-11
+  - id: nicat.lifecycle.exdate-mode
+    confidence: inferred
+    description: "At exDate the domain auto-renews under --lifecycle-defaults."
+    source:
+      url: https://support.opensrs.com/support/solutions/articles/201000063448
+      section: "at expiry behaviour"
+      retrieved: 2026-12-22
+  - id: nicat.authinfo.ttl
+    confidence: documented
+    description: "The domain transfer code is valid for 21 days and bound to one registrar; an expired code answers 2202 under --lifecycle-defaults only."
+    source:
+      url: https://www.nic.at/en/how-at-works/faqs/domain-holder
+      section: "confirmation token valid for 21 days"
+      retrieved: 2026-12-22
+  - id: nicat.lifecycle.grace
+    confidence: inferred
+    description: "No add, renew, autorenew or transfer grace published; all windows stay off under --lifecycle-defaults."
+    source:
+      url: https://kb.centralnicreseller.com/domains/tlds/at/
+      section: "grace periods"
+      retrieved: 2026-12-22
+  - id: nicat.lifecycle.transfer-lock
+    confidence: inferred
+    description: "No transfer lock published; none applied under --lifecycle-defaults."
+    source:
+      url: https://kb.centralnicreseller.com/domains/tlds/at/
+      section: "transfers"
+      retrieved: 2026-12-22
+  - id: nicat.lifecycle.redemption
+    confidence: inferred
+    description: "About 56 days (sources give 55, 56 and 59); not part of the lifecycle defaults; the scheduled delete (nicat.delete.scheduled) is applied, restore on request stays a mode of its own."
+    source:
+      url: https://kb.centralnicreseller.com/domains/tlds/at/
+      section: "redemption"
+      retrieved: 2026-12-22
+  - id: nicat.contact.auto-handle
+    confidence: guess
+    description: "A contact:create with id auto (any case) answers 1000 with a generated handle of 6 characters plus -NICAT; the client library strips and upper-cases a -NICAT suffix because the registry appends it, but the exact server-generated format is a guess. Fix: PROF-19."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "atEppContactHandle.php parseContactHandle (commit 9beff6c3eee95e3544c3e8066250f1c27138611d)"
+      retrieved: 2026-12-22
+  - id: nicat.contact.authinfo.empty
+    confidence: inferred
+    description: "A blank contact pw is accepted on create and update and no authInfo is stored or rendered; the client sends an empty pw element when the user gives none. A contact transfer on such a contact answers 2202 (mock policy, guess). Fix: PROF-20."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "atEppCreateContactRequest.php setPassword (commit 9beff6c3eee95e3544c3e8066250f1c27138611d)"
+      retrieved: 2026-12-22
+  - id: nicat.delete.scheduled
+    confidence: guess
+    description: "domain:delete with at-ext-domain:delete/scheduledate=expiration keeps the domain until exDate (info shows pendingDelete, renew and transfer answer 2304, a second schedule 2304, no cancel) and deletes it then, winning over expiry autorenew; scheduledate=now or no extension deletes at once and overrides a schedule; other values 2005, a missing scheduledate element 2003, an exDate not in the future 2004. The namespace and the now and expiration values come from the client library (MEDIUM); every consequence listed here is a guess. Fix: PROF-21."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "atEppDomainDeleteExtension.php, atEppDeleteDomainRequest.php, atEppConstants.php (commit 9beff6c3eee95e3544c3e8066250f1c27138611d)"
+      retrieved: 2026-12-22
+  - id: nicat.withdraw.command
+    confidence: guess
+    description: "The withdraw command (epp/extension/command in at-ext-epp-1.0 with withdraw/domain:withdraw, domain:name and domain:zd value) moves the domain from the sponsor to the pseudo-registrar clID nic.at: 1000 without resData, subordinate hosts move with it, no deletion timer and no source. Only the sponsor may withdraw (2201, unknown name 2303); a pending transfer, scheduled delete, pendingDelete, RGP or quarantine answers 2304. The old sponsor gets 2201 on domain:info. The pseudo-registrar logs in like any clID (any password unless strict credentials list it); under state scope registrar its state is a separate registry, so inspect through the admin state. Wire shape from the client library (MEDIUM), semantics from the OpenSRS .at policy (LOW). Fix: PROF-22."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "atEppWithdrawRequest.php (commit 9beff6c3eee95e3544c3e8066250f1c27138611d); semantics https://support.opensrs.com/support/solutions/articles/201000063448"
+      retrieved: 2026-12-22
+  - id: nicat.withdraw.zd
+    confidence: guess
+    description: "domain:zd value is 0 or 1 (other values 2005, missing 2003); stored on the domain and exported, no behavioural effect. Probably zone delete. Fix: PROF-22."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "atEppWithdrawRequest.php zoneDelete parameter (commit 9beff6c3eee95e3544c3e8066250f1c27138611d)"
+      retrieved: 2026-12-22
+  - id: nicat.hostattr.default
+    confidence: guess
+    description: "Under --lifecycle-defaults the mock accepts inline nameservers (hostAttr) for nic.at; no registry source found for which nameserver form nic.at supports. RFC 5731 section 1.1 says a server should use one nameserver form consistently; the mock deliberately accepts both hostObj and hostAttr (never mixed on one domain) so clients can exercise either. Fix: OBJ-09."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc5731#section-1.1
+      section: "RFC 5731 domain:ns, no registry source found"
+      retrieved: 2026-12-22
+  - id: nicat.restore.mode
+    confidence: guess
+    description: "The built-in restore mode stays report (two-step request then report); which restore mode nic.at supports is not documented in any source found. RFC 3915 allows both request-only and two-step restore; --restore-mode=request selects the former."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc5731#section-1.1
+      section: "RFC 3915 restore, no registry source found"
+      retrieved: 2026-12-22
+  - id: nicat.pollformat.message
+    confidence: inferred
+    description: "With poll format profile, verification_open and verification_delete poll messages carry an at-ext-message-1.0 message element in resData (type, desc, data/entry name). The element shape comes from response comments in the nic.at PHP client; the type values domain-verification-required (open) and domain-deleted (delete) are a guess. All other classes stay generic. Fix: EVT-10."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "at-ext-message-1.0 message element in poll response examples"
+      retrieved: 2026-12-22
+  - id: nicat.pollformat.default
+    confidence: guess
+    description: "--lifecycle-defaults turns the profile poll format on for nicat; nic.at publishes no statement on which messages carry which format. Fix: EVT-10."
+    source:
+      url: https://github.com/nic-at/php-epp-client
+      section: "poll message handling"
+      retrieved: 2026-12-22

@@ -18,6 +18,7 @@ type wfJob struct {
 	Permissions map[string]string `yaml:"permissions"`
 	Uses        string            `yaml:"uses"`
 	Steps       []map[string]any  `yaml:"steps"`
+	Services    map[string]any    `yaml:"services"`
 }
 
 // wfFile is the top level of a GitHub Actions workflow file. yaml.v3 decodes the

@@ -263,10 +263,10 @@ func (a *EPPAdapter) CheckDomain(...) {}
 if eppErr.Code == 2302 { return existing, nil }
 
 // CORRECT — calls out the invariant
-// nbio/xml must be used instead of encoding/xml because Go's marshaler
+// internal/xmlns must be used instead of encoding/xml because Go's marshaler
 // drops namespace prefixes (domain:create → ns0:create), which EPP
 // registrars reject. See: https://github.com/golang/go/issues/48821
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 ```
 
 ### Exported symbols need godoc
@@ -349,7 +349,7 @@ These rules encode known failure modes documented in research. Violating them pr
 
 ### XML namespace prefixes
 
-Use `github.com/nbio/xml` instead of `encoding/xml` for all EPP XML marshaling. Go's built-in marshaler drops namespace prefixes (`domain:create` becomes `ns0:create`), which EPP registrars reject. This is a known upstream Go issue (#48821) with no fix scheduled.
+XML marshalling uses the internal copy in `internal/xmlns` (a copy of nbio/xml, see `internal/xmlns/UPSTREAM`) because stdlib `encoding/xml` drops EPP namespace prefixes (see `internal/xmlns/SPIKE.md`). Go's built-in marshaler turns `domain:create` into an unbound prefix, which EPP registrars reject (Go issue #48821).
 
 ### EPP frame framing (RFC 5734)
 

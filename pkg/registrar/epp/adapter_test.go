@@ -18,7 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/pkg/config"
 	epp_mock "github.com/riftcell/epp-test/pkg/mock/epp"

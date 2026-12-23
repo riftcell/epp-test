@@ -4,6 +4,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/riftcell/epp-test/internal/eppsim/simtime"
 )
 
 // maxRegistrationMonths caps both the create period and the renew total (D-06, D-07).
@@ -11,15 +13,7 @@ const maxRegistrationMonths = 120
 
 // AddMonths adds n months (exported for the seed offset grammar, Phase 12 D-03), clamping the day to the last day of the target month and keeping the
 // time of day (D-07). time.AddDate is not used directly because it overflows (Jan 31 + 1m = Mar 3).
-func AddMonths(t time.Time, n int) time.Time {
-	_, _, d := t.Date()
-	first := time.Date(t.Year(), t.Month()+time.Month(n), 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
-	last := time.Date(first.Year(), first.Month()+1, 0, 0, 0, 0, 0, t.Location()).Day()
-	if d > last {
-		d = last
-	}
-	return time.Date(first.Year(), first.Month(), d, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
-}
+func AddMonths(t time.Time, n int) time.Time { return simtime.AddMonths(t, n) }
 
 // periodToMonths validates a domain:period (value and unit as sent) and returns months (D-07).
 func periodToMonths(value, unit string) (int, error) {

@@ -98,6 +98,11 @@ func checkProhibited(stored []string, op string, removing []string) error {
 	if contains(stored, "pendingDelete") {
 		return errf(KindProhibited, "pendingDelete", "object is pending delete")
 	}
+	for _, ps := range []string{"pendingCreate", "pendingRenew", "pendingUpdate"} {
+		if contains(stored, ps) {
+			return errf(KindProhibited, ps, "object has a pending action ("+ps+")")
+		}
+	}
 	if op != OpTransfer && contains(stored, "pendingTransfer") {
 		return errf(KindProhibited, "pendingTransfer", "object is pending transfer")
 	}

@@ -1,0 +1,1 @@
+<epp:epp xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><epp:command><epp:check><contact:check xmlns:contact="urn:ietf:params:xml:ns:contact-1.0"><contact:id>JDOE-1</contact:id><contact:id>JDOE-2</contact:id></contact:check></epp:check><epp:clTRID>CLTRID-<N></epp:clTRID></epp:command></epp:epp>

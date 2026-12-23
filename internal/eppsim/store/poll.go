@@ -1,7 +1,6 @@
 package store
 
 import (
-	"log"
 	"slices"
 	"strconv"
 	"time"
@@ -22,6 +21,7 @@ type Message struct {
 	Transfer *TransferView // rendered as domain:trnData when set
 	Pan      *PanView      // rendered as domain:panData when set (purge/restore results)
 	ResData  string        // trusted raw resData XML for Enqueue (tests, Phase 12 admin); ignored when Transfer is set
+	Ext      string        // trusted raw extension XML, rendered inside <extension> after resData
 }
 
 // MsgID returns the wire msgID.
@@ -43,7 +43,7 @@ func cloneMessage(m Message) Message {
 // never depends on queue capacity (D-21). m.QDate zero means now. Caller holds r.mu (write).
 func (r *Registry) enqueueLocked(clID string, m Message, now time.Time) bool {
 	if r.maxQueue > 0 && len(r.queues[clID]) >= r.maxQueue {
-		log.Printf("mock-epp-server: poll queue for %s is full (max-queue %d); dropping message %q", clID, r.maxQueue, m.Text)
+		r.logf("mock-epp-server: poll queue for %s is full (max-queue %d); dropping message %q", clID, r.maxQueue, m.Text)
 		return false
 	}
 	r.nextMsg++
@@ -59,6 +59,12 @@ func (r *Registry) enqueueLocked(clID string, m Message, now time.Time) bool {
 // Enqueue adds an arbitrary message to clID's queue (D-22, the in-process API like SetServerStatus). ID and
 // QDate are assigned (QDate = virtual now). A full queue returns KindLimit and nothing changes.
 func (r *Registry) Enqueue(clID string, m Message) (Message, error) {
+	m.QDate = time.Time{}
+	return r.EnqueueDated(clID, m)
+}
+
+// EnqueueDated is Enqueue honouring m.QDate when it is set (zero means virtual now); the ID is always assigned.
+func (r *Registry) EnqueueDated(clID string, m Message) (Message, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.clock.Now()
@@ -67,7 +73,6 @@ func (r *Registry) Enqueue(clID string, m Message) (Message, error) {
 		return Message{}, errf(KindMissing, "clID", "clID is required")
 	}
 	m.ID = 0
-	m.QDate = time.Time{}
 	if !r.enqueueLocked(clID, m, now) {
 		return Message{}, errf(KindLimit, strconv.Itoa(r.maxQueue), "poll queue is full (max-queue)")
 	}

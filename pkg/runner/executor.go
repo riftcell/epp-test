@@ -12,8 +12,8 @@ import (
 // executor functions. Each executor decodes the step params into the typed
 // request struct and calls the matching Registrar method.
 //
-// wait_for_poll is dispatched specially in runner.go and is NOT in this table
-// to keep the timing/polling logic self-contained in the runner.
+// wait_for_poll and advance_clock are dispatched specially in runner.go and are
+// NOT in this table: they need runner state (timing, Options.Clock), not a Registrar.
 var opTable = map[string]func(ctx context.Context, reg registrar.Registrar, params map[string]any) (any, error){
 	"secdns_domain":   execSecDNSDomain,
 	"restore_domain":  execRestoreDomain,
@@ -323,4 +323,20 @@ func execRestoreDomain(ctx context.Context, reg registrar.Registrar, params map[
 	default:
 		return nil, fmt.Errorf("restore_domain: op must be \"request\" or \"report\", got %q", op)
 	}
+}
+
+// execAdvanceClock moves the registry's virtual clock through the Options.Clock hook.
+// It never touches the registrar.
+func execAdvanceClock(ctx context.Context, clock func(context.Context, string) error, params map[string]any) (any, error) {
+	by := stringParam(params, "by")
+	if by == "" {
+		return nil, fmt.Errorf("advance_clock: params.by is required")
+	}
+	if clock == nil {
+		return nil, fmt.Errorf("advance_clock needs Options.Clock (the runner cannot move the registry clock on its own)")
+	}
+	if err := clock(ctx, by); err != nil {
+		return nil, fmt.Errorf("advance_clock %s: %w", by, err)
+	}
+	return map[string]any{"by": by}, nil
 }

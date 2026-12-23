@@ -1,7 +1,6 @@
 package eppsim
 
 import (
-	"log"
 	"net"
 	"strings"
 	"time"
@@ -66,7 +65,7 @@ func (s *Server) serveFixture(conn net.Conn, engine *fault.FaultEngine, sess *se
 	// Render BEFORE the effect: a render error falls through to the core, which then runs exactly once (research Q3).
 	r, err := sel.Render(fixture.Env{ClTRID: res.ClTRID, SvTRID: svFn, Now: s.clock.Now(), Req: req})
 	if err != nil {
-		log.Printf("epp <- %s fixture=%s: %v (falling through to the core)", res.Name, sel.Name(), err)
+		s.logf("epp <- %s fixture=%s: %v (falling through to the core)", res.Name, sel.Name(), err)
 		s.replayFallthrough(res)
 		return false, true
 	}
@@ -85,7 +84,8 @@ func (s *Server) serveFixture(conn net.Conn, engine *fault.FaultEngine, sess *se
 	if r.Delay > 0 {
 		time.Sleep(r.Delay)
 	}
-	log.Printf("epp <- %s fixture=%s step=%d", res.Name, sel.Name(), sel.Step()+1)
+	s.logf("epp <- %s fixture=%s step=%d", res.Name, sel.Name(), sel.Step()+1)
+	markSrc(conn, srcFixture)
 	return true, s.writeOpResponse(conn, engine, resp)
 }
 
@@ -101,11 +101,11 @@ func (s *Server) runFixtureEffect(sess *session, res command.Result, xmlStr, nam
 	}
 	switch {
 	case !ok:
-		log.Printf("epp <- fixture %s: effect skipped (no core handler for %s)", name, res.Name)
+		s.logf("epp <- fixture %s: effect skipped (no core handler for %s)", name, res.Name)
 	case spec.Code >= result.CodeUnknownCommand:
-		log.Printf("epp <- fixture %s: effect skipped (%d)", name, spec.Code)
+		s.logf("epp <- fixture %s: effect skipped (%d)", name, spec.Code)
 	default:
-		log.Printf("epp <- fixture %s: effect applied (%d)", name, spec.Code)
+		s.logf("epp <- fixture %s: effect applied (%d)", name, spec.Code)
 	}
 }
 
@@ -129,7 +129,7 @@ func (s *Server) statelessFixture(res command.Result) ([]byte, bool) {
 	}
 	r, err := sel.Render(fixture.Env{ClTRID: res.ClTRID, SvTRID: svFn, Now: s.clock.Now(), Req: req})
 	if err != nil {
-		log.Printf("epp <- %s fixture=%s: %v (falling through)", res.Name, sel.Name(), err)
+		s.logf("epp <- %s fixture=%s: %v (falling through)", res.Name, sel.Name(), err)
 		return nil, false
 	}
 	resp := r.Raw
@@ -141,7 +141,7 @@ func (s *Server) statelessFixture(res command.Result) ([]byte, bool) {
 		time.Sleep(r.Delay)
 	}
 	s.countReplayHit(sel.Name())
-	log.Printf("epp <- %s fixture=%s step=%d", res.Name, sel.Name(), sel.Step()+1)
+	s.logf("epp <- %s fixture=%s step=%d", res.Name, sel.Name(), sel.Step()+1)
 	return resp, true
 }
 
@@ -183,6 +183,6 @@ func replayMissMsg(res command.Result) string {
 
 // logReplayMiss logs a strict-replay miss and returns the 2400 message.
 func (s *Server) logReplayMiss(res command.Result) string {
-	log.Printf("epp <- %s replay-strict: no recorded response (id=%s)", res.Name, replayMissID(res))
+	s.logf("epp <- %s replay-strict: no recorded response (id=%s)", res.Name, replayMissID(res))
 	return replayMissMsg(res)
 }

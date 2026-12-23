@@ -22,6 +22,17 @@ type ContactCreate struct {
 	Disclose *DiscloseInput
 	// Verification is a nicat profile report; ReceivedDate and ClID are overwritten by the store.
 	Verification *VerificationReport
+	// AutoID, when set, makes the store generate the contact id (in.ID is ignored). Set by profile hooks only.
+	AutoID *AutoIDSpec
+	// AllowEmptyAuthInfo accepts an empty pw and stores no authInfo. Set by profile hooks only.
+	AllowEmptyAuthInfo bool
+}
+
+// AutoIDSpec describes a generated contact handle: Len characters drawn from Alphabet, then Suffix.
+type AutoIDSpec struct {
+	Len      int
+	Suffix   string
+	Alphabet string
 }
 
 // PostalInfoInput is one postalInfo block as sent.
@@ -60,6 +71,8 @@ type ContactChange struct {
 	Email    *string
 	AuthInfo *string
 	Disclose *DiscloseInput
+	// AllowEmptyAuthInfo accepts an empty pw, clearing the stored authInfo. Set by profile hooks only.
+	AllowEmptyAuthInfo bool
 }
 
 // PostalInfoChange is one postalInfo entry of a chg block.
@@ -233,7 +246,7 @@ func (r *Registry) CreateContact(clID string, in ContactCreate) (Contact, error)
 	if err := checkEmail(strVal(in.Email)); err != nil {
 		return Contact{}, err
 	}
-	if strVal(in.AuthInfo) == "" {
+	if strVal(in.AuthInfo) == "" && !in.AllowEmptyAuthInfo {
 		return Contact{}, errf(KindMissing, "contact:authInfo", "authInfo pw is required")
 	}
 	var disc *Disclose
@@ -243,6 +256,15 @@ func (r *Registry) CreateContact(clID string, in ContactCreate) (Contact, error)
 			return Contact{}, err
 		}
 		disc = d
+	}
+	if in.AutoID != nil {
+		if err := r.checkLimit(); err != nil {
+			return Contact{}, err
+		}
+		in.ID = r.generateContactID(*in.AutoID)
+		if err := validContactID(in.ID); err != nil {
+			return Contact{}, err
+		}
 	}
 	if _, ok := r.contacts[in.ID]; ok {
 		return Contact{}, errf(KindExists, in.ID, "contact already exists")
@@ -269,6 +291,35 @@ func (r *Registry) CreateContact(clID string, in ContactCreate) (Contact, error)
 	c.Verification = storeVerification(in.Verification, clID, now)
 	r.contacts[in.ID] = c
 	return cloneContact(c), nil
+}
+
+// generateContactID draws a handle that is not yet in use. A collision is redrawn; after 100 draws a counter replaces
+// the tail so the create never refuses. Caller holds r.mu.
+func (r *Registry) generateContactID(a AutoIDSpec) string {
+	alpha := []rune(a.Alphabet)
+	draw := func() string {
+		b := make([]rune, a.Len)
+		for i := range b {
+			b[i] = alpha[r.rng.IntN(len(alpha))]
+		}
+		return string(b) + a.Suffix
+	}
+	for range 100 {
+		if id := draw(); r.contacts[id] == nil {
+			return id
+		}
+	}
+	for n := 0; ; n++ {
+		tail := fmt.Sprintf("%d", n)
+		base := []rune(draw())
+		if len(tail) > a.Len {
+			tail = tail[len(tail)-a.Len:]
+		}
+		copy(base[a.Len-len(tail):a.Len], []rune(tail))
+		if id := string(base); r.contacts[id] == nil {
+			return id
+		}
+	}
 }
 
 // CheckContacts reports availability for each distinct id, in first-seen order.
@@ -308,6 +359,7 @@ func (r *Registry) InfoContact(clID, id string, authInfo *string) (Contact, bool
 	}
 	out := cloneContact(c)
 	out.Linked = r.contactLinked(c.ID)
+	out.Case = r.contactCase(c.ID)
 	if c.ClID == clID {
 		return out, true, nil
 	}
@@ -316,7 +368,7 @@ func (r *Registry) InfoContact(clID, id string, authInfo *string) (Contact, bool
 		out.Disclose = nil
 		return out, false, nil
 	}
-	if *authInfo != c.AuthInfo {
+	if c.AuthInfo == "" || *authInfo != c.AuthInfo {
 		return Contact{}, false, errf(KindAuthInfo, "contact:authInfo", "invalid authorization information")
 	}
 	return out, true, nil
@@ -420,7 +472,7 @@ func (r *Registry) UpdateContact(clID string, in ContactUpdate) (Contact, error)
 			c.Email = *ch.Email
 		}
 		if ch.AuthInfo != nil {
-			if *ch.AuthInfo == "" {
+			if *ch.AuthInfo == "" && !ch.AllowEmptyAuthInfo {
 				return Contact{}, errf(KindMissing, "contact:authInfo", "authInfo pw is required")
 			}
 			c.AuthInfo = *ch.AuthInfo
@@ -433,6 +485,9 @@ func (r *Registry) UpdateContact(clID string, in ContactUpdate) (Contact, error)
 	}
 	if in.Verification != nil {
 		c.Verification = storeVerification(in.Verification, clID, now)
+		if c.Verification.Result == "success" {
+			r.closeRegistrantCasesLocked(in.ID, now)
+		}
 	}
 	c.UpID = clID
 	c.UpDate = now
@@ -461,7 +516,7 @@ func (r *Registry) DeleteContact(clID, id string) error {
 	if d := firstRef(r.contactRefs[id]); d != "" {
 		return errf(KindAssociation, d, "contact is linked to domain "+d)
 	}
-	delete(r.contacts, id)
+	r.deleteContactLocked(id)
 	return nil
 }
 

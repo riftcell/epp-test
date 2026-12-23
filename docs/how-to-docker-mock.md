@@ -16,7 +16,7 @@ docker run --rm -p 7701:7701 --entrypoint /mock-rri-server riftcell/epp-mock:lat
 
 Your client connects to `127.0.0.1:7700` (EPP) or `127.0.0.1:7701` (RRI). Use any username and password: the mock accepts all credentials unless you start it with `--auth strict`. Each server logs the commands it receives to stderr, so `docker logs` shows what your client sent.
 
-Use a tag such as `v1.4.0` instead of `latest` to pin a version. Since v1.3.0 `latest` is stateful; add `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) for the v1.2.x always-succeeds behaviour. To build the image from source, run `make docker-mock-servers`.
+Use a tag such as `v1.5.0` instead of `latest` to pin a version. Since v1.3.0 `latest` is stateful; add `--mode=stateless` (or `EPP_MOCK_MODE=stateless`) for the v1.2.x always-succeeds behaviour. To build the image from source, run `make docker-mock-servers`.
 
 ### Passing Flags
 
@@ -58,6 +58,8 @@ Seven settings control the stateful registry. `--state-scope` (`EPP_MOCK_STATE_S
 ```bash
 docker run --rm -p 7700:7700 riftcell/epp-mock:latest --state-scope=registrar --clock-start=2026-01-15T10:00:00Z --rand-seed=42 --delete-grace=24h
 ```
+
+`--lifecycle-defaults` (`EPP_MOCK_LIFECYCLE_DEFAULTS`) applies the lifecycle default set of a built-in `--profile`, for example `--profile=internetx --lifecycle-defaults`; it needs image 1.5.0 or later. The nine duration flags (`--add-grace`, `--renew-grace`, `--autorenew-grace`, `--transfer-grace`, `--transfer-lock`, `--delete-grace`, `--rgp-redemption`, `--rgp-pending-delete`, `--rgp-pending-restore`) accept `none` to disable a window. See [how-to-dnssec-and-rgp.md](how-to-dnssec-and-rgp.md#lifecycle-defaults-and-none).
 
 To let transfers auto-approve in real time and see queue counts on every response:
 
@@ -136,13 +138,188 @@ jobs:
         run: <your test command>
 ```
 
+The same services block runs in [`.github/workflows/services-smoke.yml`](../.github/workflows/services-smoke.yml) (manual dispatch with an image input), which checks both containers are healthy before its steps, reads the EPP greeting and performs an RRI login and logout.
+
 Notes:
 
 - GitHub `services:` has no `command` or `entrypoint` keys. `options:` is passed verbatim to `docker create`, so `--entrypoint /mock-rri-server` selects the RRI server. (`--network` is the documented unsupported option.)
 - Because no command arguments can be passed, fault flags cannot be used in `services:` (set `EPP_MOCK_SAN` in the service `env:` for certificate names). For fault flags, start the mock in a step: `docker run -d -p 7700:7700 riftcell/epp-mock:latest --login-mode=always`.
-- The image is built from `scratch` and has no `HEALTHCHECK`, so GitHub only waits until the container is running. The wait step is required.
-- The certificate is self-signed, so clients must skip verification, as the PHP examples do. No `-san` is needed on `localhost`. If the job itself uses `container:`, reach the services by service name (`epp-mock`, `rri-mock`) instead.
+- From v1.5.0 the image carries a `HEALTHCHECK` (see [Container health](#container-health)), and GitHub waits for a service container's health status before the steps start, for the RRI service as well (the check finds the running server by itself). The wait step above stays useful for older images.
+- Do not add `--health-cmd` to `options:`. Docker runs it through `/bin/sh`, the image is built from `scratch` and has no shell, so the container never becomes healthy (verified: every attempt fails with `exec: "/bin/sh": stat /bin/sh: no such file or directory`). Rely on the image `HEALTHCHECK`; only its timing can be changed, with `--health-interval`, `--health-timeout`, `--health-retries` and `--health-start-period`.
+- The certificate is signed by a CA the server generates at every start, so a client that does not fetch that CA must skip verification, as the PHP examples do (see [Verifying the certificate](#verifying-the-certificate)). No `-san` is needed on `localhost`. If the job itself uses `container:`, reach the services by service name (`epp-mock`, `rri-mock`) instead.
 - The `docker-mock-services` job in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) runs exactly this block and the PHP examples against it.
+
+### Container health
+
+**Problem.** CI needs a container health status it can wait for, for the EPP and the RRI server alike. The image is built from `scratch` and has no shell, so a shell-based health command cannot run.
+
+**Switch on.** Always on in the image since v1.5.0; nothing to enable.
+
+- Flag: the `healthcheck` subcommand (`mock-epp-server healthcheck -addr host:port`, `-target`, `-timeout`); it is a subcommand, not a server flag.
+- Env var: `EPP_MOCK_ADDR` and `RRI_MOCK_ADDR` tell the check where to probe.
+- Go option: n/a (the in-process mock needs no health check).
+- eppmock option: n/a (the container wait is built in).
+- Profile-file key: n/a.
+
+**Lifecycle defaults.** No, `--lifecycle-defaults` is not needed; the probe works in every mode and with every profile.
+
+**Request and response.** The probe sends and reads no EPP data. The image `HEALTHCHECK` runs it every 5 seconds (timeout 3s, start period 2s, 3 retries):
+
+```bash
+/mock-epp-server healthcheck
+```
+
+It auto-detects which server runs: first a TLS handshake on the EPP address, then, if that fails, a plain TCP connect to the RRI address. It exits 0 when one of them answers, 1 when none does, and 2 for bad flags. The same command works for `--entrypoint /mock-rri-server` containers, so no health override is needed for RRI.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `-target auto\|epp\|rri` | `auto` | Probe only one kind of server |
+| `-addr host:port` | see below | Probe this address instead; a wildcard host such as `0.0.0.0` is dialed as `127.0.0.1` |
+| `-timeout 3s` | `3s` | Timeout per probe |
+
+You do not need to configure the check. When the server starts listening, it writes the address it bound to `/run/epp-mock/epp.addr` (or `rri.addr`) inside the container, and the check reads that file. So the container stays healthy however you set the port: with `-addr`, with `EPP_MOCK_ADDR` / `RRI_MOCK_ADDR`, behind `docker run --init` or a wrapper script, or as a non-root `--user`:
+
+```bash
+docker run -d riftcell/epp-mock:latest -addr 0.0.0.0:7800
+```
+
+Where the port comes from, first match wins:
+
+1. The check's own `-addr host:port`.
+2. The address the running server wrote to `/run/epp-mock`.
+3. `EPP_MOCK_ADDR` and `RRI_MOCK_ADDR`. The image sets them to `0.0.0.0:7700` and `0.0.0.0:7701`.
+4. The defaults `127.0.0.1:7700` and `127.0.0.1:7701`.
+
+Step 2 is skipped only when the server cannot write the file, for example with `docker run --read-only`; the server logs a warning at startup. Then set the matching env var instead of `-addr`, mount a writable `/run/epp-mock` (`--tmpfs /run/epp-mock`), or override the check with `healthcheck -addr host:port`. Outside the image the directory does not exist and the server writes nothing. If you override the check, use the exec form, because the image has no shell; in Docker Compose that is a `CMD` list:
+
+```yaml
+services:
+  epp:
+    image: riftcell/epp-mock:latest
+    healthcheck:
+      test: ["CMD", "/mock-epp-server", "healthcheck"]
+      interval: 2s
+      timeout: 3s
+      retries: 10
+```
+
+Properties of the probe:
+
+- It sends and reads no EPP data and does not wait for the greeting. `connect_delay` starts after the TLS handshake, so a probe is never delayed by it.
+- It does not need the admin API.
+- It is not counted in the metrics, the recording or the fault sequence numbers. With a very low `--max-sessions` a probe can still be refused.
+- It needs no client certificate and does not verify the server certificate.
+
+**Poll message.** None.
+
+**Source and confidence.** Client feedback and the CI usability requests (INFRA-07). Ledger rules: none, this is container plumbing and not registry behaviour. Confidence: documented, checked in CI by the `docker-mock-services` job. Sample: `TestHealthcheckNotDelayed` in [`examples/ci/infra_test.go`](../examples/ci/infra_test.go).
+
+Check the health of a running container with `docker inspect -f '{{.State.Health.Status}}' <container>`, or run the command by hand with `docker exec <container> /mock-epp-server healthcheck`. Forms that go through a shell, such as `docker run --health-cmd`, do not work on this image. The sample runs the probe against a server with `connect_delay: 2s`.
+
+### Inline fault and seed settings from env alone
+
+**Problem.** A `services:` entry or a plain `docker run` cannot mount files, so the registry seed and the fault profile have to arrive through the environment.
+
+**Switch on.** Two settings take their content directly:
+
+- Flag: `--seed-yaml` (the registry seed, same schema as a [seed file](how-to-seed-and-reset.md#seed-files); exclusive with `--seed`) and `--fault-profile-yaml` (the whole fault profile, see [Inline fault YAML](how-to-fault-injection.md#9-inline-fault-yaml)).
+- Env var: `EPP_MOCK_SEED_YAML` and `EPP_MOCK_FAULT_PROFILE_YAML`.
+- Go option: `epp.WithSeedYAML(data)` in `pkg/mock/epp` for the seed; for faults use `epp.WithFaultProfile(p)`.
+- eppmock option: `eppmock.WithSeedYAML(yaml)` and `eppmock.WithFaultProfileYAML(yaml)` (image 1.5.0 or newer).
+- Profile-file key: n/a (a profile file is a file).
+
+**Lifecycle defaults.** No, `--lifecycle-defaults` is not needed.
+
+**Request and response.** No wire exchange; the seed is loaded at startup.
+
+A value is inline YAML when it contains `:`, a newline, `{` or a space; any other value is decoded as base64 (padded or unpadded). Encode a file with `base64 -w0 seed.yaml`. A seed of this shape:
+
+```yaml
+contacts:
+  - id: con1
+    clID: reg-a
+    postalInfo:
+      - type: int
+        name: Max Mustermann
+        addr:
+          city: Berlin
+          cc: DE
+    email: max@example.com
+domains:
+  - name: a.example
+    clID: reg-a
+    registrant: con1
+```
+
+is accepted inline or encoded. In a GitHub Actions `services:` entry pass it inline as a multi-line value:
+
+```yaml
+services:
+  epp-mock:
+    image: riftcell/epp-mock:latest
+    ports: ["7700:7700"]
+    env:
+      EPP_MOCK_SEED_YAML: |
+        contacts:
+          - id: con1
+            clID: reg-a
+            postalInfo:
+              - type: int
+                name: Max Mustermann
+                addr:
+                  city: Berlin
+                  cc: DE
+            email: max@example.com
+        domains:
+          - name: a.example
+            clID: reg-a
+            registrant: con1
+```
+
+With `docker run` encode the file:
+
+```bash
+docker run --rm -p 7700:7700 -e EPP_MOCK_SEED_YAML="$(base64 -w0 seed.yaml)" riftcell/epp-mock:latest
+```
+
+An invalid inline value exits 2 at startup.
+
+**Poll message.** None.
+
+**Source and confidence.** Client feedback and the CI usability requests (INFRA-08). Ledger rules: none, this is configuration plumbing. Confidence: documented. Samples: `TestSeedYAMLInlineOrBase64` and `TestServicesSeedYAML` in [`examples/ci/infra_test.go`](../examples/ci/infra_test.go) parse the seed above inline, base64-encoded and inside the `services:` entry.
+
+### Verifying the certificate
+
+**Problem.** The generated certificate is signed by a CA that changes at every start, so clients skip verification. They should be able to verify it instead.
+
+**Switch on.** Get the CA, or bring your own certificate:
+
+- Flag: `-ca-file` (write the CA PEM to a path), `-tls-cert` and `-tls-key` (use your own pair; both are required together).
+- Env var: `EPP_MOCK_CA_FILE`, `EPP_MOCK_TLS_CERT`, `EPP_MOCK_TLS_KEY`, `EPP_MOCK_SAN` for extra certificate names.
+- Go option: `epp.WithAdmin(token)` in `pkg/mock/epp` starts the admin listener; the in-process mock already exposes its test CA as `CACert` and `ClientPool`.
+- eppmock option: `eppmock.WithTLSFiles(certPath, keyPath)` and `eppmock.WithSAN(...)`; `eppmock.WithAdmin()` serves `/ca.pem`.
+- Profile-file key: n/a.
+
+**Lifecycle defaults.** No, `--lifecycle-defaults` is not needed.
+
+**Request and response.** A verified TLS handshake for `localhost`; no EPP frames are involved. By default the server creates a CA and a leaf certificate signed by it at every start; the leaf is not a CA itself. The leaf is valid for `localhost`, `127.0.0.1`, `::1`, the container hostname and every name given with `-san` / `EPP_MOCK_SAN`. A client can verify it once it trusts the CA, which it can get in two ways:
+
+- `GET /ca.pem` on the admin listener (needs the admin API and its bearer token):
+
+  ```bash
+  docker run -d -p 7700:7700 -p 8700:8700 -e EPP_MOCK_ADMIN_ADDR=0.0.0.0:8700 -e EPP_MOCK_ADMIN_TOKEN=$TOKEN riftcell/epp-mock:latest
+  curl -fs -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8700/ca.pem -o ca.pem
+  ```
+
+- `EPP_MOCK_CA_FILE` (`-ca-file`): the server writes the CA PEM (mode 0644) to that path at startup, for example on a mounted volume.
+
+To use your own certificate, set `EPP_MOCK_TLS_CERT` and `EPP_MOCK_TLS_KEY` (`-tls-cert` / `-tls-key`) to PEM files. Both must be given, otherwise startup exits 2. With a fixed pair there is no generated CA: `GET /ca.pem` answers 404, `-ca-file` and `-san` only log a warning, and your clients trust whatever signed your certificate.
+
+The startup log prints the SHA-256 fingerprint of the generated CA.
+
+**Poll message.** None.
+
+**Source and confidence.** Client feedback and the CI usability requests (INFRA-09). Ledger rules: none, this is TLS plumbing. Confidence: documented. Sample: `TestVerifiedTLS` in [`examples/ci/infra_test.go`](../examples/ci/infra_test.go) fetches the CA through the admin client, completes a verified handshake for `localhost` and loads a fixed pair with `tls.LoadX509KeyPair`.
 
 ### GitLab CI
 
@@ -181,7 +358,7 @@ func TestMyClient(t *testing.T) {
 }
 ```
 
-`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.3.0`, which defaults to `riftcell/epp-mock:v1.4.0`.
+`eppmock.RunRRI` has the same API for the DENIC RRI server (plain TCP). The helper lives in a nested Go module with its own `go.mod`, so the root module has no Docker dependencies. Its releases are tagged `testcontainers/eppmock/vX.Y.Z`; the current release is `testcontainers/eppmock/v0.4.0`, which defaults to `riftcell/epp-mock:v1.5.0`.
 
 Options available with any image (v0.1.0): `WithImage`, `WithArgs` (fault-injection flags), `WithSAN` (EPP only) and `WithStartupTimeout`. Options that need image v1.3.0 or newer: `WithMode`, `WithProfile`, `WithSeed`, `WithFixtures`, `WithReplay`, `WithReplayStrict`, `WithClockStart`, `WithStateScope`, `WithAdmin` and `WithAdminToken`; `Reset` and `AdminAddr` work after `WithAdmin`. An older image fails with `ErrImageTooOld`. See [How-To: Testcontainers](how-to-testcontainers.md) for every option. Tests that use it should be gated by a build tag of your choice and skip when Docker is unavailable (`testcontainers.SkipIfProviderIsNotHealthy(t)`).
 
@@ -201,7 +378,7 @@ Example: a 100-byte XML body is sent as EPP header `00 00 00 68` (104). The same
 
 ### TLS
 
-The EPP mock creates a new self-signed certificate every time it starts, so you can't pin or trust it in advance. Disable verification in test configuration only. In PHP:
+The EPP mock creates a new CA and a certificate signed by it every time it starts, so you can't pin or trust it in advance unless you fetch the CA (see [Verifying the certificate](#verifying-the-certificate)). Without the CA, disable verification in test configuration only. In PHP:
 
 ```php
 $ctx = stream_context_create(['ssl' => [
@@ -210,7 +387,7 @@ $ctx = stream_context_create(['ssl' => [
 ]]);
 ```
 
-The certificate is valid for `localhost` and `127.0.0.1`, plus any names given with `-san` or `EPP_MOCK_SAN`.
+The certificate is valid for `localhost`, `127.0.0.1`, `::1` and the container hostname, plus any names given with `-san` or `EPP_MOCK_SAN`.
 
 ## PHP Examples
 

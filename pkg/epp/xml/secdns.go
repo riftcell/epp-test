@@ -1,6 +1,6 @@
 package xml
 
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 
 // SecDNSDSData is one secDNS:dsData element. Field order is the RFC 5910 order.
 type SecDNSDSData struct {

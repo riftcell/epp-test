@@ -57,3 +57,55 @@ func TestMetricsNotEnabled(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+const latencyBody = `# TYPE epp_mock_command_duration_seconds histogram
+epp_mock_command_duration_seconds_bucket{command="login",result_class="ok",le="0.01"} 2
+epp_mock_command_duration_seconds_bucket{command="login",result_class="ok",le="+Inf"} 3
+epp_mock_command_duration_seconds_sum{command="login",result_class="ok"} 0.05
+epp_mock_command_duration_seconds_count{command="login",result_class="ok"} 3
+`
+
+func TestLatencyParsed(t *testing.T) {
+	c, _ := adminServer(t, 200, latencyBody)
+	snap, err := c.Latency(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := snap.Find("login", "ok")
+	if !ok || s.Count != 3 {
+		t.Fatalf("series = %+v ok=%v", s, ok)
+	}
+}
+
+func TestLatencyEmptyBody(t *testing.T) {
+	c, _ := adminServer(t, 200, "# nothing\n")
+	snap, err := c.Latency(context.Background())
+	if err != nil || len(snap.Series) != 0 {
+		t.Fatalf("snap=%+v err=%v", snap, err)
+	}
+}
+
+func TestLatencyImageGate(t *testing.T) {
+	c, rec := adminServer(t, 200, latencyBody)
+	c.image, c.imageLabel, c.labelKnown = "img", "1.4.0", true
+	if _, err := c.Latency(context.Background()); !errors.Is(err, ErrImageTooOld) {
+		t.Fatalf("err = %v", err)
+	}
+	if rec.path != "" {
+		t.Fatalf("request sent despite gate: %+v", rec)
+	}
+	c.imageLabel = "1.5.0-dev+abc"
+	if _, err := c.Latency(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if checkImageVersion("img", "1.4.0", []string{"Latency"}) == nil || checkImageVersion("img", "1.5.0-dev+abc", []string{"Latency"}) != nil {
+		t.Fatal("checkImageVersion Latency gate wrong")
+	}
+}
+
+func TestLatencyNotEnabled(t *testing.T) {
+	c := &EPPContainer{}
+	if _, err := c.Latency(context.Background()); !errors.Is(err, ErrAdminNotEnabled) {
+		t.Fatalf("err = %v", err)
+	}
+}

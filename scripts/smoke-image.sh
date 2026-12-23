@@ -39,6 +39,21 @@ for port in 7700 7701 7702; do
   timeout 30 bash -c "until (echo > /dev/tcp/127.0.0.1/$port) 2>/dev/null; do sleep 1; done"
 done
 
+wait_healthy() {
+  local name=$1
+  for _ in $(seq 1 60); do
+    if [ "$(docker inspect -f '{{.State.Health.Status}}' "$name" 2>/dev/null)" = healthy ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "container $name did not become healthy:" >&2
+  docker inspect -f '{{json .State.Health}}' "$name" >&2 || true
+  return 1
+}
+wait_healthy "$epp"
+wait_healthy "$rri"
+
 banner=$(docker logs "$epp" 2>&1)
 printf '%s\n' "$banner"
 grep -q 'mock-epp-server listening on' <<<"$(head -1 <<<"$banner")"

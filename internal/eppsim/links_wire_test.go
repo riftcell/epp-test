@@ -29,10 +29,10 @@ func TestLinkedWire(t *testing.T) {
 
 	got = roundTrip(t, c, objCmd("contact", "delete", `<contact:id>`+testRegistrant+`</contact:id>`, "L-7"))
 	assert.Contains(t, got, `code="2305"`)
-	assert.Contains(t, got, `<value>example.com</value>`)
+	assert.Contains(t, got, `<epp:undef>example.com</epp:undef>`)
 	got = roundTrip(t, c, objCmd("host", "delete", `<host:name>ns1.ext.net</host:name>`, "L-8"))
 	assert.Contains(t, got, `code="2305"`)
-	assert.Contains(t, got, `<value>example.com</value>`)
+	assert.Contains(t, got, `<epp:undef>example.com</epp:undef>`)
 
 	got = roundTrip(t, c, contactUpdate(testRegistrant, `<contact:add><contact:status s="linked"/></contact:add>`, "L-9"))
 	assert.Contains(t, got, `code="2306"`)

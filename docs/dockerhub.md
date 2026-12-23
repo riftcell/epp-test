@@ -70,6 +70,9 @@ The EPP certificate is self-signed and regenerated on every start, so clients mu
 | `EPP_MOCK_RGP_PENDING_RESTORE` | `168h` | Window to send the restore report (`-rgp-pending-restore`) |
 | `EPP_MOCK_GRACE`, `EPP_MOCK_EXDATE_MODE`, `EPP_MOCK_TRANSFER_LOCK`, `EPP_MOCK_CONTACT_TRANSFER`, `EPP_MOCK_POLL_EVENTS` | off | Opt-in lifecycle realism from v1.4.0: RFC 3915 grace periods, exDate auto-renew or expiry, transfer lock, contact transfer, server-initiated poll messages |
 | `EPP_MOCK_ADD_GRACE`, `EPP_MOCK_RENEW_GRACE`, `EPP_MOCK_AUTORENEW_GRACE`, `EPP_MOCK_TRANSFER_GRACE` | `0` (5d, 5d, 45d, 5d) | Grace period lengths with `EPP_MOCK_GRACE` |
+| `EPP_MOCK_HOST_ATTR` | `false` | Accept inline nameservers (`domain:hostAttr`) on domain create and update; off answers 2102 (`-host-attr`). `EPP_MOCK_LIFECYCLE_DEFAULTS` turns it on for the nicat and internetx profiles |
+| `EPP_MOCK_RESTORE_MODE` | `report` | RGP restore flow: `report` (request then report) or `request` (the request restores at once); other values exit 2 (`-restore-mode`) |
+| `EPP_MOCK_POLL_FORMAT` | `generic` | Poll message format: `generic` or `profile` (registry-specific payloads for nicat, eurid and internetx); other values exit 2 (`-poll-format`). `EPP_MOCK_LIFECYCLE_DEFAULTS` sets `profile` for those three profiles |
 | `EPP_MOCK_PROFILE` | `generic` | Registry profile: `generic`, `nicat`, `internetx`, `eurid` (`-profile`) |
 | `EPP_MOCK_PROFILE_FILE` | unset | Path to a user-defined profile YAML (`--profile-file`, stateful only) |
 | `EPP_MOCK_SEED` | unset | Path to a YAML seed file (`-seed`) |
@@ -148,7 +151,7 @@ Opt-in: set `EPP_MOCK_ADMIN_ADDR=0.0.0.0:8700` and publish the port. A non-loopb
 ## Version
 
 ```sh
-docker run --rm riftcell/epp-mock:v1.4.0 --version
+docker run --rm riftcell/epp-mock:v1.5.0 --version
 ```
 
 The image carries the label `org.opencontainers.image.version`, which the Go Testcontainers module reads.
@@ -159,11 +162,11 @@ Both protocols use a 4-byte big-endian length header, but EPP counts it (total =
 
 ## Tags
 
-`latest` follows the newest release; pin `v1.4.0`. Since v1.3.0 the default mode is stateful; use `EPP_MOCK_MODE=stateless` for v1.2.x behaviour.
+`latest` follows the newest release; pin `v1.5.0`. Since v1.3.0 the default mode is stateful; use `EPP_MOCK_MODE=stateless` for v1.2.x behaviour.
 
 ## CI
 
-GitHub Actions `services:` and GitLab CI snippets (they work with a pinned tag such as `riftcell/epp-mock:v1.4.0`): https://github.com/riftcell/epp-test/blob/main/docs/how-to-docker-mock.md#github-actions
+GitHub Actions `services:` and GitLab CI snippets (they work with a pinned tag such as `riftcell/epp-mock:v1.5.0`): https://github.com/riftcell/epp-test/blob/main/docs/how-to-docker-mock.md#github-actions
 
 ## Links
 

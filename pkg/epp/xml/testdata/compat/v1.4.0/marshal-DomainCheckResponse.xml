@@ -1,0 +1,1 @@
+<domain:chkData xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:cd><domain:name avail="true">free.com</domain:name></domain:cd><domain:cd><domain:name avail="false">taken.com</domain:name></domain:cd></domain:chkData>

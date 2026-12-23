@@ -13,7 +13,7 @@ import (
 func (s *Server) profileEnv(sess *session) profile.Env {
 	return profile.Env{Now: s.clock.Now(), ClID: sess.clID, Emit: func(uri string) bool {
 		return !s.cfg.StrictServices || sess.hasExtURI(uri)
-	}}
+	}, ExtForm: sess.declaredForm}
 }
 
 func phoneIn(e *command.E164) *store.Phone {
@@ -255,13 +255,15 @@ func contactInfData(c store.Contact, withAuth bool) string {
 	b.WriteString(`<contact:crID>` + esc(c.CrID) + `</contact:crID>`)
 	b.WriteString(`<contact:crDate>` + fmtDate(c.CrDate) + `</contact:crDate>`)
 	if !c.UpDate.IsZero() {
-		b.WriteString(`<contact:upID>` + esc(c.UpID) + `</contact:upID>`)
+		if c.UpID != "" { // upID has a 3-character minimum; system updates (clock-driven) have no updater
+			b.WriteString(`<contact:upID>` + esc(c.UpID) + `</contact:upID>`)
+		}
 		b.WriteString(`<contact:upDate>` + fmtDate(c.UpDate) + `</contact:upDate>`)
 	}
 	if !c.TrDate.IsZero() {
 		b.WriteString(`<contact:trDate>` + fmtDate(c.TrDate) + `</contact:trDate>`)
 	}
-	if withAuth {
+	if withAuth && c.AuthInfo != "" {
 		b.WriteString(`<contact:authInfo><contact:pw>` + esc(c.AuthInfo) + `</contact:pw></contact:authInfo>`)
 	}
 	if c.Disclose != nil {

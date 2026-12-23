@@ -3,6 +3,7 @@ package eppmock
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
@@ -54,7 +55,7 @@ func TestCheckImageVersion(t *testing.T) {
 }
 
 func TestMinVersion(t *testing.T) {
-	want := []string{"WithMode", "WithProfile", "WithSeed", "WithFixtures", "WithReplay", "WithReplayStrict", "WithClockStart", "WithStateScope", "WithAdmin", "WithAdminToken", "WithRGP", "WithClock", "WithTransferWindow", "WithDeleteGrace", "WithSeedBytes", "WithFixturesBytes", "WithReplayBytes", "WithRecord", "WithGrace", "WithExdateMode", "WithTransferLock", "WithContactTransfer", "WithPollEvents", "WithProfileFile", "WithProfileFileBytes", "Metrics"}
+	want := []string{"WithMode", "WithProfile", "WithSeed", "WithFixtures", "WithReplay", "WithReplayStrict", "WithClockStart", "WithStateScope", "WithAdmin", "WithAdminToken", "WithRGP", "WithClock", "WithTransferWindow", "WithDeleteGrace", "WithSeedBytes", "WithFixturesBytes", "WithReplayBytes", "WithRecord", "WithGrace", "WithExdateMode", "WithTransferLock", "WithContactTransfer", "WithPollEvents", "WithProfileFile", "WithProfileFileBytes", "Metrics", "WithFaultProfileYAML", "WithSeedYAML", "WithSplitWrites", "WithMalformedFrame", "WithTLSFiles", "WithLifecycleDefaults", "GraceNone", "Latency", "EnqueueMessage", "WithPollEventClasses", "WithPollEventPanData", "WithContactCleanupInterval", "WithHostAttr", "WithRestoreMode", "WithPollFormat", "WithValidateResponses", "WithValidateReplayedResponses", "WithValidateRequests", "WithXSDDir", "WithPendingActions", "WithQuarantine", "LockDomain", "UnlockDomain", "SuspendDomain", "ReinstateDomain", "CleanupContacts", "ApprovePending", "DenyPending", "OpenVerificationCase", "ReportVerificationCase", "WithRRIStateful", "WithRRIPreset", "WithRRIFaultMismatch", "RRIAuthInfo2", "RRIMetrics", "StateLookup", "Faults", "SetFaults", "SetFaultsYAML", "ClearFaults", "CA", "Settle", "SetPassword", "Sessions", "ResetRegistrar"}
 	if len(minVersion) != len(want) {
 		t.Errorf("minVersion has %d keys, want %d", len(minVersion), len(want))
 	}
@@ -62,6 +63,9 @@ func TestMinVersion(t *testing.T) {
 		wantV := "1.3.0"
 		if k == "WithRecord" || strings.HasPrefix(k, "WithGrace") || k == "WithExdateMode" || k == "WithTransferLock" || k == "WithContactTransfer" || k == "WithPollEvents" || k == "WithProfileFile" || k == "WithProfileFileBytes" || k == "Metrics" {
 			wantV = "1.4.0"
+		}
+		if k == "WithFaultProfileYAML" || k == "WithSeedYAML" || k == "WithSplitWrites" || k == "WithMalformedFrame" || k == "WithTLSFiles" || k == "WithLifecycleDefaults" || k == "GraceNone" || k == "Latency" || k == "EnqueueMessage" || k == "WithPollEventClasses" || k == "WithPollEventPanData" || k == "WithContactCleanupInterval" || k == "WithPendingActions" || k == "WithHostAttr" || k == "WithRestoreMode" || k == "WithPollFormat" || k == "WithValidateResponses" || k == "WithValidateReplayedResponses" || k == "WithValidateRequests" || k == "WithXSDDir" || k == "WithQuarantine" || k == "LockDomain" || k == "UnlockDomain" || k == "SuspendDomain" || k == "ReinstateDomain" || k == "CleanupContacts" || k == "ApprovePending" || k == "DenyPending" || k == "OpenVerificationCase" || k == "ReportVerificationCase" || k == "StateLookup" || k == "Faults" || k == "SetFaults" || k == "SetFaultsYAML" || k == "ClearFaults" || k == "CA" || k == "Settle" || k == "SetPassword" || k == "Sessions" || k == "ResetRegistrar" || strings.HasPrefix(k, "WithRRI") || strings.HasPrefix(k, "RRI") {
+			wantV = "1.5.0"
 		}
 		if minVersion[k] != wantV {
 			t.Errorf("minVersion[%s] = %q", k, minVersion[k])
@@ -84,23 +88,44 @@ func TestDefaultImagePinned(t *testing.T) {
 	if got != "riftcell/epp-mock:v"+ReleaseVersion {
 		t.Errorf("DefaultImage = %q, not derived from ReleaseVersion", got)
 	}
-	if want := "riftcell/epp-mock:v1.4.0"; got != want {
+	if want := "riftcell/epp-mock:v1.5.0"; got != want {
 		t.Errorf("DefaultImage = %q, want %q", got, want)
 	}
 }
 
 func TestMinVersionCoversRequires(t *testing.T) {
-	src, err := os.ReadFile("options.go")
+	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`require\("([A-Za-z]+)"\)`).FindAllStringSubmatch(string(src), -1)
-	if len(m) < 10 {
-		t.Fatalf("found only %d require names; regexp stale?", len(m))
+	pats := []*regexp.Regexp{
+		regexp.MustCompile(`require\("([A-Za-z0-9]+)"\)`),
+		regexp.MustCompile(`checkImageVersion\([^)]*\[\]string\{"([A-Za-z0-9]+)"\}`),
+		regexp.MustCompile(`\bgate\("([A-Za-z0-9]+)"\)`),
+		regexp.MustCompile(`\bdomainAction\(ctx, "([A-Za-z0-9]+)"`),
+		regexp.MustCompile(`\bgateRRI\("([A-Za-z0-9]+)"\)`),
 	}
-	for _, x := range m {
-		if _, ok := minVersion[x[1]]; !ok {
-			t.Errorf("minVersion has no entry for %s", x[1])
+	names := map[string]bool{}
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		src, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range pats {
+			for _, x := range p.FindAllStringSubmatch(string(src), -1) {
+				names[x[1]] = true
+			}
+		}
+	}
+	if len(names) < 40 {
+		t.Fatalf("found only %d gate names; regexps stale?", len(names))
+	}
+	for n := range names {
+		if _, ok := minVersion[n]; !ok {
+			t.Errorf("minVersion has no entry for %s", n)
 		}
 	}
 }

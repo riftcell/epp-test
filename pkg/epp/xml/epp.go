@@ -1,6 +1,10 @@
 package xml
 
-import "github.com/nbio/xml"
+import (
+	"strings"
+
+	xml "github.com/riftcell/epp-test/internal/xmlns"
+)
 
 // EPPEnvelope is the root <epp:epp> element that wraps every EPP frame
 // (command, response, or greeting). Exactly one of Command, Response, or
@@ -112,6 +116,35 @@ type Result struct {
 	Msg string `xml:"epp:msg"`
 	// Reason is an optional extended error reason, present in some 2xxx responses.
 	Reason string `xml:"epp:extValue>epp:reason,omitempty"`
+	// Value is the offending item from <extValue><value>. RFC 5730 puts an element child inside <value>;
+	// real registrars also send bare text, so both shapes are read (the text content is kept).
+	Value ExtValueText `xml:"epp:extValue>epp:value,omitempty"`
+}
+
+// ExtValueText is the text content of an <extValue><value> element, taken from the element itself or from
+// any element nested inside it.
+type ExtValueText string
+
+// UnmarshalXML collects all character data under the value element.
+func (e *ExtValueText) UnmarshalXML(d *xml.Decoder, _ xml.StartElement) error {
+	var sb strings.Builder
+	depth := 1
+	for depth > 0 {
+		tok, err := d.Token()
+		if err != nil {
+			return err //nolint:wrapcheck // decoder error is self-identifying
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			sb.Write(t)
+		}
+	}
+	*e = ExtValueText(strings.TrimSpace(sb.String()))
+	return nil
 }
 
 // RawResData holds the raw inner XML of the <epp:resData> element so that each

@@ -13,6 +13,11 @@ on:
   schedule:
     - cron: '17 5 * * 1'
   workflow_dispatch:
+    inputs:
+      inject_failure:
+        description: "Prove the wrapper propagates a failing make target (the job must go red)"
+        type: boolean
+        default: false
   workflow_run:
     workflows: [Release]
     types: [completed]
@@ -66,8 +71,14 @@ jobs:
       - name: Image and version
         id: meta
         run: |
-          echo "image=$(make -s print-image)" >> "$GITHUB_OUTPUT"
+          image=$(make -s print-image)
+          echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+      - name: Injected failure (self-test)
+        if: ${{ inputs.inject_failure }}
+        run: |
+          image=$(make -s no-such-target-for-self-test)
+          echo "image=$image"
       - name: Pull the tag
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
@@ -84,6 +95,7 @@ jobs:
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
         run: |
+          set -o pipefail
           platforms=$(docker buildx imagetools inspect --raw "$IMAGE:$TAG" | jq -r '.manifests[].platform | "\(.os)/\(.architecture)"')
           echo "$platforms"
           echo "$platforms" | grep -qx 'linux/amd64'
@@ -98,6 +110,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
       - name: Smoke (stateful)
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
@@ -106,9 +119,6 @@ jobs:
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
         run: scripts/smoke-image.sh "$IMAGE:$TAG" stateless
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: testcontainers/eppmock/go.mod
       - name: Testcontainers against the published image
         env:
           EPPMOCK_IMAGE: ${{ steps.meta.outputs.image }}:${{ needs.gate.outputs.tag }}

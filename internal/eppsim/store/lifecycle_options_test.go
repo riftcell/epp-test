@@ -61,3 +61,36 @@ func TestLifecycleOptionsResolve(t *testing.T) {
 	assert.Equal(t, DefaultAddGrace, r.addGrace)
 	assert.Equal(t, time.Hour, r.autoRenewGrace)
 }
+
+func TestLifecycleActiveTriggers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		opts Options
+		want bool
+	}{
+		"none":            {Options{}, false},
+		"transfer window": {Options{TransferWindow: 15 * time.Second}, true},
+		"rgp":             {Options{RGP: true}, true},
+		"delete grace":    {Options{DeleteGrace: time.Hour}, true},
+		"window zero, rgp off, delete grace zero": {Options{TransferWindow: 0, RGP: false, DeleteGrace: 0}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := New(tc.opts)
+			r.mu.RLock()
+			defer r.mu.RUnlock()
+			assert.Equal(t, tc.want, r.lifecycleActive())
+		})
+	}
+}
+
+func TestSettleAppliesTransferWindowOnly(t *testing.T) {
+	r := xferFixture(t, Options{TransferWindow: autoWin})
+	_, err := xreq(r, "reg-b", "pw-ex", "", "")
+	require.NoError(t, err)
+	r.clock.Advance(autoWin)
+	r.Settle()
+	r.mu.RLock()
+	d := r.domains["example.com"]
+	r.mu.RUnlock()
+	require.NotNil(t, d)
+	assert.Equal(t, "reg-b", d.ClID)
+}

@@ -9,18 +9,18 @@ rules:
       retrieved: 2026-12-11
   - id: eurid.namespace.form
     confidence: guess
-    description: "Namespaces use the adapter's urn:ietf:params:xml:ns form; the repo sample config uses http://www.eurid.eu/xml/epp/ for contact-ext-1.3 and domain-ext-2.4. Unresolved conflict."
+    description: "The production client sends the http://www.eurid.eu/xml/epp/ form of contact-ext-1.4, domain-ext-2.6 and authInfo-1.1, which is likely the real one. The greeting still advertises the urn:ietf:params:xml:ns forms (unchanged); the http forms are accepted as aliases at login and in commands. Never verified against OT&E. Fix: PROF-17."
     source:
       url: https://github.com/riftcell/epp-test/blob/main/configs/epp-test.example.yaml
       section: "registrars.eurid.extensions"
       retrieved: 2026-12-11
   - id: eurid.authinfo.ttl
-    confidence: inferred
-    description: "A domain transfer code is valid for 40 days after it was set; an expired code answers 2202 (single secondary source)."
+    confidence: documented
+    description: "A domain transfer authorisation code is valid for 40 days or until used (EURid help centre); an expired code answers 2202."
     source:
-      url: https://openprovider.help/books/domains/page/eu
-      section: ".eu transfer code validity"
-      retrieved: 2026-12-11
+      url: https://eurid.eu/en/manage-your-eu/welcome-to-my-eu/
+      section: "Transfer your domain names (TAC valid for 40 days or until used)"
+      retrieved: 2026-12-22
   - id: eurid.contact.type
     confidence: guess
     description: "contact:create needs a contact-ext type of registrant, billing, tech or onsite (missing 2003, other values 2306). The element location and value set come from no reachable EURid source."
@@ -28,3 +28,115 @@ rules:
       url: https://github.com/riftcell/epp-test/blob/main/pkg/registrar/eurid/adapter.go
       section: "buildContactExt (contact-ext-1.3); EURid documentation not found"
       retrieved: 2026-12-11
+  - id: eurid.lifecycle.exdate-mode
+    confidence: inferred
+    description: "At exDate the domain expires and is purged under --lifecycle-defaults."
+    source:
+      url: https://support.opensrs.com/support/solutions/articles/201000063545
+      section: "at expiry behaviour"
+      retrieved: 2026-12-22
+  - id: eurid.lifecycle.grace
+    confidence: inferred
+    description: "No grace windows published; all stay off under --lifecycle-defaults."
+    source:
+      url: https://openprovider.help/books/domains/page/eu
+      section: ".eu lifecycle"
+      retrieved: 2026-12-22
+  - id: eurid.lifecycle.transfer-lock
+    confidence: inferred
+    description: "No transfer lock found; none applied under --lifecycle-defaults."
+    source:
+      url: https://openprovider.help/books/domains/page/eu
+      section: ".eu transfer"
+      retrieved: 2026-12-22
+  - id: eurid.lifecycle.quarantine
+    confidence: guess
+    description: "40 day quarantine, applied under --lifecycle-defaults and by delete or expiry when quarantine is on (--quarantine, WithQuarantine or a profile-file defaults key); no rgp-1.0 mapping. Fix: PROF-18, PROF-26."
+    source:
+      url: https://openprovider.help/books/domains/page/eu
+      section: ".eu quarantine"
+      retrieved: 2026-12-22
+  - id: eurid.poll.registry-lock
+    confidence: guess
+    description: "Poll message wording for registry lock events under --poll-events registry_lock: only the event class is sourced from EURid registry-event behaviour; the wording is the mock's own, not EURid's format."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.registry_lock"
+      retrieved: 2026-12-22
+  - id: eurid.poll.registry-unlock
+    confidence: guess
+    description: "Poll message wording for registry unlock events under --poll-events registry_unlock: only the event class is sourced from EURid registry-event behaviour; the wording is the mock's own, not EURid's format."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.registry_unlock"
+      retrieved: 2026-12-22
+  - id: eurid.poll.suspend
+    confidence: guess
+    description: "Poll message wording for suspension events under --poll-events suspend: only the event class is sourced from EURid registry-event behaviour; the wording is the mock's own, not EURid's format."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.suspend"
+      retrieved: 2026-12-22
+  - id: eurid.poll.reinstate
+    confidence: guess
+    description: "Poll message wording for reinstatement events under --poll-events reinstate: only the event class is sourced from EURid registry-event behaviour; the wording is the mock's own, not EURid's format."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.reinstate"
+      retrieved: 2026-12-22
+  - id: eurid.poll.contact-cleanup
+    confidence: guess
+    description: "Poll message wording for contact cleanup events under --poll-events contact_cleanup: only the event class is sourced from EURid registry-event behaviour; the wording is the mock's own, not EURid's format."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.contact_cleanup"
+      retrieved: 2026-12-22
+  - id: eurid.delete.schedule
+    confidence: guess
+    description: "domain-ext:delete with schedule/delDate keeps the domain active and deletes it at that date. delDate must be in the future and no later than exDate (2004); missing 2003, unparseable 2005, schedule with cancel 2001. Accepted formats are YYYY-MM-DD (00:00 UTC) and RFC 3339; a second schedule replaces the first. Input formats, ordering of infData children and the error codes come from no reachable EURid source. Fix: PROF-25."
+    source:
+      url: https://eurid.eu/en/manage-your-eu/welcome-to-my-eu/
+      section: "Scheduled domain deletion; EURid help page and the MIT nic-at php client sample (public)"
+      retrieved: 2026-12-22
+  - id: eurid.delete.cancel
+    confidence: guess
+    description: "domain-ext:delete with cancel removes a scheduled delete. Error precedence: 2201 for another registrar, then 2304 when nothing is scheduled or the domain is already in quarantine. Fix: PROF-25."
+    source:
+      url: https://eurid.eu/en/manage-your-eu/welcome-to-my-eu/
+      section: "Cancelling a scheduled deletion; EURid help page (public)"
+      retrieved: 2026-12-22
+  - id: eurid.renew.restore
+    confidence: guess
+    description: "A domain renew by the sponsor on a quarantined domain restores it to active. The trigger comes from the client team's production traffic; EURid's client library uses delete with cancel instead. A plain delete into quarantine answers 1000. Fix: PROF-27."
+    source:
+      url: https://eurid.eu/en/manage-your-eu/welcome-to-my-eu/
+      section: "Quarantine and restore; client team production traffic, EURid client library (public)"
+      retrieved: 2026-12-22
+  - id: eurid.poll.quarantine-purge
+    confidence: guess
+    description: "Poll message sent to the sponsor when quarantine ends and the name becomes registrable again; the wording is the mock's own, not EURid's format. Fix: PROF-28."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/internal/eppsim/profile/data/eurid/profile.yaml
+      section: "poll_messages.quarantine_purge"
+      retrieved: 2026-12-22
+  - id: eurid.hostattr.default
+    confidence: guess
+    description: "hostAttr stays off for EURid under --lifecycle-defaults: EURid uses hostObj and nsgroup and no hostAttr evidence was found. This deliberately narrows the OBJ-09 wording for EURid."
+    source:
+      url: https://www.rfc-editor.org/rfc/rfc5731#section-1.1
+      section: "RFC 5731 domain:ns, no registry source found"
+      retrieved: 2026-12-22
+  - id: eurid.pollformat.polldata
+    confidence: inferred
+    description: "With poll format profile, mapped classes carry a poll-1.2:pollData element in resData (context, objectType, object, objectUnicode, action, code, detail). The shape and the suspend sample (LEGAL, SUSPENDED, 2110) come from the EURid client source; every other context, action and code value is a guess kept as tunable profile data. Unmapped classes stay generic. Fix: EVT-10."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/pkg/registrar/eurid/adapter.go
+      section: "poll-1.2 pollData parsing"
+      retrieved: 2026-12-22
+  - id: eurid.pollformat.default
+    confidence: guess
+    description: "--lifecycle-defaults turns the profile poll format on for eurid; no EURid source states which events produce which pollData. Fix: EVT-10."
+    source:
+      url: https://github.com/riftcell/epp-test/blob/main/pkg/registrar/eurid/adapter.go
+      section: "poll-1.2 pollData parsing"
+      retrieved: 2026-12-22

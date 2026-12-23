@@ -16,6 +16,12 @@ type Scenario struct {
 	Matrix    []string                     `yaml:"matrix,omitempty"`
 	Steps     []Step                       `yaml:"steps"`
 	Overrides map[string]RegistrarOverride `yaml:"overrides,omitempty"`
+	// Validate switches client XSD validation for the run (off, warn, reject). Nil leaves the
+	// registrar as configured.
+	Validate *ValidateSpec `yaml:"validate,omitempty"`
+	// Covers lists ledger rule ids this scenario exercises; read by the lifecycle pack coverage test,
+	// ignored by the runner.
+	Covers []string `yaml:"covers,omitempty"`
 }
 
 // Step is a single operation within a scenario.
@@ -43,6 +49,8 @@ type Expect struct {
 // before executing the step (CONTEXT.md D-07).
 type RegistrarOverride struct {
 	Steps map[string]StepOverride `yaml:"steps,omitempty"`
+	// Validate replaces the scenario-level validate spec for this registrar.
+	Validate *ValidateSpec `yaml:"validate,omitempty"`
 }
 
 // StepOverride holds the per-registrar param overrides for a named step.

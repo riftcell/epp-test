@@ -64,7 +64,7 @@ package acme
 import (
     "fmt"
 
-    nbioxml "github.com/nbio/xml"
+    nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
     "github.com/riftcell/epp-test/pkg/config"
     "github.com/riftcell/epp-test/pkg/registrar"
@@ -146,7 +146,7 @@ Input guards run first: DOCTYPE, processing instructions and nesting deeper than
 
 **Modes and scopes.** Stateful mode (default) runs the session state machine and a registry store; stateless mode (`-mode stateless`) recognises commands by namespace URI and always succeeds. State scope is `global` (one registry), `registrar` (one per login ID) or `connection` (one per connection, discarded on close).
 
-**Admin listener.** With `-admin-addr` set, an HTTP server exposes `GET /healthz` (open) and bearer-token routes `POST /reset`, `POST /clock/advance`, `POST /clock/set`, `GET /state`, `GET /info`, `POST /poll/enqueue` and `POST /status`. There is no listener by default. See [SECURITY.md](../SECURITY.md).
+**Admin listener.** With `-admin-addr` set, an HTTP server exposes `GET /healthz` (open) and bearer-token routes `POST /reset`, `POST /clock/advance`, `POST /clock/set`, `GET /state`, `GET /info`, `POST /poll/enqueue`, `POST /status`, `POST /settle`, `GET /sessions`, `PUT /auth/{clID}` and `POST /reset?registrar=`. The listener starts in every configuration; a route that needs a registry answers 409 in stateless mode. There is no listener by default. See [SECURITY.md](../SECURITY.md).
 
 **Recording proxy.** `-upstream` together with `-record` runs the server as a proxy to a fixed upstream (verified TLS, optional client certificate); the session is recorded in redacted form. `-record` alone is the self-tap that records exchanges the mock itself serves. See [how-to-record-replay.md](how-to-record-replay.md).
 
@@ -165,7 +165,7 @@ A profile that needs deeper changes gets a new hook, never a fork of the core. T
 
 ## Key Design Decisions
 
-- **`github.com/nbio/xml` instead of `encoding/xml`** — Go's built-in XML marshaler drops EPP namespace prefixes (`domain:create` becomes `ns0:create`), which registrars reject. `nbio/xml` is a drop-in replacement that preserves prefixes. See [Go issue #48821](https://github.com/golang/go/issues/48821).
+- **`internal/xmlns` instead of `encoding/xml`** — XML marshalling uses the internal copy in `internal/xmlns` (a copy of nbio/xml, see `internal/xmlns/UPSTREAM`) because stdlib `encoding/xml` drops EPP namespace prefixes (see `internal/xmlns/SPIKE.md`). See [Go issue #48821](https://github.com/golang/go/issues/48821).
 - **EPP frame length includes the 4-byte header** — RFC 5734 specifies that the length field counts itself. A 100-byte payload requires a header value of 104. This off-by-four error is the most common EPP implementation bug; it is unit-tested in `pkg/epp/frame/`.
 - **DENIC RRI is text-based, not XML** — DENIC's RRI protocol uses a `key:value` line format over plain TCP with MD5-hashed passwords. `RRIAdapter` wraps `github.com/DENICeG/go-rriclient` and bridges it to the `Registrar` interface.
 - **Build tags separate test layers** — `//go:build unit` for mock-server tests, `//go:build integration` for OT&E tests. `go test ./...` runs only compile-time assertions. See [CONVENTIONS.md](../CONVENTIONS.md) section 8.

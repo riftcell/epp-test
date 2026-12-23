@@ -1,6 +1,6 @@
 package xml
 
-import "github.com/nbio/xml"
+import xml "github.com/riftcell/epp-test/internal/xmlns"
 
 // Domain namespace URI (RFC 5731).
 const domainNS = "urn:ietf:params:xml:ns:domain-1.0"
@@ -20,7 +20,7 @@ type DomainCreateCommand struct {
 	// Period specifies the registration length.
 	Period *Period `xml:"domain:period,omitempty"`
 	// Nameservers lists the host objects to delegate the domain to.
-	Nameservers []string `xml:"domain:ns>domain:hostObj,omitempty"`
+	Nameservers HostObjList `xml:"domain:ns,omitempty"`
 	// Registrant is the contact ID of the domain registrant.
 	Registrant string `xml:"domain:registrant"`
 	// AuthInfo holds the authorization code for the domain.
@@ -79,7 +79,7 @@ type DomainUpdateChg struct{}
 // DomainUpdateAddRem holds nameservers and statuses to add or remove in a domain update.
 type DomainUpdateAddRem struct {
 	// Nameservers are host objects to add or remove from the domain delegation.
-	Nameservers []string `xml:"domain:ns>domain:hostObj,omitempty"`
+	Nameservers HostObjList `xml:"domain:ns,omitempty"`
 	// Statuses are EPP status values to add or remove.
 	Statuses []DomainStatus `xml:"domain:status,omitempty"`
 }
@@ -171,3 +171,25 @@ type DomainCheckResponse struct {
 
 // Ensure the domain namespace constant is used to avoid "declared and not used" errors.
 var _ = domainNS
+
+// HostObjList marshals as <domain:ns><domain:hostObj>..</domain:hostObj>..</domain:ns>. The wrapper element
+// needs the domain prefix, which an `a>b` struct tag cannot give it (the encoder drops prefixes on parent
+// path elements, leaving an unqualified <ns> that violates the schema).
+type HostObjList []string
+
+// MarshalXML implements xml.Marshaler.
+func (l HostObjList) MarshalXML(e *xml.Encoder, _ xml.StartElement) error {
+	start := xml.StartElement{Name: xml.Name{Local: "domain:ns"}}
+	if err := e.EncodeToken(start); err != nil {
+		return err //nolint:wrapcheck // encoder error is self-identifying
+	}
+	for _, h := range l {
+		if err := e.EncodeElement(h, xml.StartElement{Name: xml.Name{Local: "domain:hostObj"}}); err != nil {
+			return err //nolint:wrapcheck // encoder error is self-identifying
+		}
+	}
+	if err := e.EncodeToken(start.End()); err != nil {
+		return err //nolint:wrapcheck // encoder error is self-identifying
+	}
+	return e.Flush() //nolint:wrapcheck // encoder error is self-identifying
+}

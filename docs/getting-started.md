@@ -210,3 +210,11 @@ See [CONVENTIONS.md](../CONVENTIONS.md) section 8 for the full build tag policy.
 - [How-To: DENIC RRI](how-to-denic-rri.md) — DENIC-specific RRI protocol
 - [Config Reference](config-reference.md) — every config field documented
 - [Architecture](architecture.md) — layered design and how to add a new registrar
+
+## Go version floor
+
+**Problem.** A consumer of `pkg/mock/epp` should not need the newest patch release of Go; the root `go.mod` says `go 1.26.0` and any Go 1.26 release can build and test the in-process simulator.
+
+**Switch on.** Flag: n/a. Env var: n/a. Go option: n/a (a `go.mod` property). eppmock option: n/a. Profile-file key: n/a. The floor is `go 1.26.0` with a `toolchain go1.26.12` line in `go.mod`.
+
+**Source and confidence.** The CI job `go-floor` in `.github/workflows/ci.yml` builds and tests `./pkg/mock/epp/...` on Go 1.26.0 with `GOTOOLCHAIN=local`; the job `toolchain-pin` checks that setup-go still uses the patched toolchain. Confidence: verified by CI on every push.

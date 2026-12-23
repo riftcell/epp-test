@@ -6,7 +6,10 @@
 #   sync      authenticate, PATCH the overview when it differs, then read it back
 #   readback  compare the live overview with the file; report only (exit 0 unless --strict)
 #
-# Env: CURL, DOCKERHUB_API, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, OVERVIEW_MAX_BYTES, IMAGE
+# Env: CURL, DOCKERHUB_API, DOCKERHUB_PATCH_URL, DOCKERHUB_USERNAME, DOCKERHUB_TOKEN, OVERVIEW_MAX_BYTES, IMAGE
+#   DOCKERHUB_PATCH_URL overrides the full URL of the description PATCH (default
+#   $DOCKERHUB_API/v2/repositories/NS/NAME/); use it to try the namespace form
+#   /v2/namespaces/NS/repositories/NAME
 set -euo pipefail
 
 die() {
@@ -52,6 +55,7 @@ done
 
 CURL=${CURL:-curl}
 API=${DOCKERHUB_API:-https://hub.docker.com}
+patch_url=${DOCKERHUB_PATCH_URL:-}
 max=${OVERVIEW_MAX_BYTES:-24000}
 
 if [ -z "$repo" ]; then
@@ -152,7 +156,7 @@ case "$mode" in
       exit 0
     fi
     status=$(jq -n --arg d "$body" '{full_description:$d}' |
-      http PATCH "$API/v2/repositories/$repo/" stdin) || die "PATCH request failed"
+      http PATCH "${patch_url:-$API/v2/repositories/$repo/}" stdin) || die "PATCH request failed"
     explain "$status"
     fetch_remote
     [ "$remote" = "$body" ] || die "read-back mismatch: the overview on $repo differs from $file after the write"

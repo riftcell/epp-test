@@ -1,0 +1,1 @@
+<domain:check xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>a.example</domain:name><domain:name>b.example</domain:name></domain:check>

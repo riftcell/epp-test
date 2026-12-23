@@ -8,9 +8,27 @@ if ! git rev-parse -q --verify refs/tags/v1.3.0 >/dev/null; then
   exit 1
 fi
 
-git diff --exit-code v1.3.0 -- internal/eppsim/testdata/golden/ || {
-  echo "check-golden-v13: goldens differ from v1.3.0; never regenerate them (D-10)" >&2
-  exit 1
+# golden-exceptions: a changed path passes only with a row whose sha256 equals the working-tree file.
+exceptions_file="$(dirname "${BASH_SOURCE[0]}")/golden-exceptions.txt"
+golden_excepted() {
+  local path="$1" want have
+  [ -f "$exceptions_file" ] && [ -f "$path" ] || return 1
+  have=$(sha256sum "$path" | cut -d' ' -f1)
+  want=$(awk -F'\t' -v p="$path" '$1 == p && $1 !~ /^#/ && $3 != "" {print $2}' "$exceptions_file")
+  [ -n "$want" ] || return 1
+  for w in $want; do [ "$w" = "$have" ] && return 0; done
+  return 1
 }
+
+fail=0
+while IFS= read -r f; do
+  [ -n "$f" ] || continue
+  if golden_excepted "$f"; then
+    continue
+  fi
+  echo "check-golden-v13: $f differs from v1.3.0 with no hash-pinned entry in golden-exceptions.txt; never regenerate them (D-10)" >&2
+  fail=1
+done < <(git diff --name-only v1.3.0 -- internal/eppsim/testdata/golden/)
+[ "$fail" -eq 0 ] || exit 1
 
 echo "check-golden-v13: OK"

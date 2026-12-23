@@ -1,0 +1,1 @@
+<EPPCommand><epp:check xmlns:epp="urn:ietf:params:xml:ns:epp-1.0"><domain:check xmlns:domain="urn:ietf:params:xml:ns:domain-1.0"><domain:name>a.example</domain:name><domain:name>b.example</domain:name></domain:check></epp:check><epp:clTRID>CLTRID-2</epp:clTRID></EPPCommand>

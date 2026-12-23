@@ -3,7 +3,7 @@ package eurid
 import (
 	"fmt"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/pkg/config"
 	"github.com/riftcell/epp-test/pkg/registrar"
@@ -67,7 +67,7 @@ func NewEURidAdapter(cfg config.RegistrarConfig, opts ...epp.Option) (*EURidAdap
 //
 // It writes contact-ext:create with a contact-ext:type taken from
 // Extensions[ContactExtNS] (ContactExt value or pointer), defaulting to
-// registrant. The prefix is declared via Name.Space so nbio/xml emits a correct
+// registrant. The prefix is declared via Name.Space so internal/xmlns emits a correct
 // xmlns:contact-ext attribute. Shape follows the mock's eurid profile
 // (documentation-based, not OT&E-verified).
 func buildContactExt(req registrar.ContactCreateRequest, enc *nbioxml.Encoder) {

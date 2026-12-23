@@ -6,7 +6,7 @@ import (
 	"net"
 	"time"
 
-	nbioxml "github.com/nbio/xml"
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	eppxml "github.com/riftcell/epp-test/pkg/epp/xml"
 	"github.com/riftcell/epp-test/pkg/registrar"

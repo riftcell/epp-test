@@ -5,12 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/riftcell/epp-test/internal/eppsim/command"
+	"github.com/riftcell/epp-test/internal/eppsim/profile"
 	"github.com/riftcell/epp-test/internal/eppsim/result"
 	"github.com/riftcell/epp-test/pkg/fault"
 )
@@ -41,8 +42,9 @@ func (s *Server) buildSessionResult(sess *session, spec result.Spec) []byte {
 
 // writeDirect writes a frame without the response-fault engine.
 func (s *Server) writeDirect(conn net.Conn, b []byte) bool {
+	s.checkConn(conn, b)
 	if err := s.writeFrame(conn, b); err != nil {
-		log.Printf("mock-epp-server: write response: %v", err)
+		s.logf("mock-epp-server: write response: %v", err)
 		return false
 	}
 	return true
@@ -80,7 +82,7 @@ func decodeRawText(raw string) string {
 
 // statefulGuard answers a guard-rejected frame with a syntax error; the connection stays open.
 func (s *Server) statefulGuard(conn net.Conn, sess *session, res command.Result, xmlStr string) bool {
-	log.Printf("epp <- rejected frame (%s)", res.Guard)
+	s.logf("epp <- rejected frame (%s)", res.Guard)
 	return s.writeDirect(conn, s.buildSessionResult(sess, result.Spec{
 		Code:   result.CodeSyntaxError,
 		ClTRID: decodeRawText(echoCltrid(xmlStr)),
@@ -94,9 +96,41 @@ func (s *Server) statefulGuard(conn net.Conn, sess *session, res command.Result,
 func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *session, res command.Result, xmlStr string) bool {
 	// Coordinate with Reset: commands run under the read lock; a session from before a Reset is dropped so
 	// a frame read before the reset never mutates the fresh state.
+	//
+	// The fault engine runs, and any delay sleeps, BEFORE the read lock so a delayed command never blocks
+	// Reset or other connections. A session that was current before a Reset is still dropped afterwards by
+	// the generation check below.
+	needsEngine := !res.Malformed && res.Name != "login" && res.Name != "logout"
+	var opAction fault.FaultAction
+	if needsEngine {
+		faultName := res.Name
+		if res.Name == "hello" {
+			faultName = "" // hello counts toward disconnect_after but never matches by name
+		}
+		a, ok := s.preOp(engine, faultName, xmlStr)
+		if !ok {
+			return false
+		}
+		opAction = a
+	}
+	if res.Name == "login" && !res.Malformed {
+		clID := ""
+		if res.Login != nil {
+			clID = res.Login.ClID
+		}
+		engine.SetLogin(clID)
+		s.refreshSplit(conn, engine)
+		if d := engine.LoginDelay(); d > 0 {
+			s.metrics.Fault("login_delay")
+			time.Sleep(d)
+		}
+	}
 	s.cmdMu.RLock()
 	defer s.cmdMu.RUnlock()
 	if sess.loggedIn() && sess.gen != s.gen.Load() {
+		return false
+	}
+	if sess.rec != nil && sess.rec.stale.Load() {
 		return false
 	}
 	// 1. Malformed XML: syntax error, no fault engine (D-03).
@@ -109,10 +143,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 	}
 	// 2. hello is allowed in every state.
 	if res.Name == "hello" {
-		if _, ok := s.preOp(engine, "", xmlStr); !ok {
-			return false
-		}
-		log.Printf("epp <- hello")
+		s.logf("epp <- hello")
 		return s.writeOpResponse(conn, engine, s.statefulGreeting())
 	}
 	// 3. login.
@@ -126,15 +157,14 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 				Code: result.CodeUseError, ClTRID: res.ClTRID, Value: "logout", Reason: "not logged in",
 			}))
 		}
-		log.Printf("epp <- logout clID=%s", sess.clID)
+		s.logf("epp <- logout clID=%s", sess.clID)
+		if sess.rec != nil {
+			s.sessionLogout(sess.rec)
+		}
 		s.writeDirect(conn, s.buildResult(result.Spec{Code: result.CodeEndingSession, ClTRID: res.ClTRID}))
 		return false
 	}
 	// 5. Fault engine: delay and disconnect apply to rejected commands too.
-	opAction, ok := s.preOp(engine, res.Name, xmlStr)
-	if !ok {
-		return false
-	}
 	reject := func(code result.Code, value, reason string) bool {
 		return s.writeOpResponse(conn, engine, s.buildSessionResult(sess, result.Spec{
 			Code: code, ClTRID: res.ClTRID, Value: value, Reason: reason,
@@ -142,6 +172,11 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 	}
 	// 6. No command element.
 	if res.Op == "" {
+		if s.prof != nil {
+			if cmd, ok := s.prof.ProfileCommand(s.profileEnv(sess), []byte(xmlStr)); ok {
+				return s.serveProfileCommand(conn, engine, sess, cmd)
+			}
+		}
 		return reject(result.CodeSyntaxError, "", "no command element")
 	}
 	// 7. Unknown command, in every state.
@@ -168,7 +203,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 		if s.cfg.StrictServices {
 			return reject(result.CodeUnimplementedObjectService, res.ObjNS, "object namespace not declared at login")
 		}
-		log.Printf("epp <- %s uses undeclared objURI %q (not enforced)", res.Name, res.ObjNS)
+		s.logf("epp <- %s uses undeclared objURI %q (not enforced)", res.Name, res.ObjNS)
 	}
 	for _, ns := range res.ExtNS {
 		if ns == command.NSSecDNS10 {
@@ -180,7 +215,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 		if s.cfg.StrictServices {
 			return reject(result.CodeUnimplementedExtension, ns, "extension not declared at login")
 		}
-		log.Printf("epp <- %s uses undeclared extURI %q (not enforced)", res.Name, ns)
+		s.logf("epp <- %s uses undeclared extURI %q (not enforced)", res.Name, ns)
 	}
 	// 12. check limits.
 	if strings.HasSuffix(res.Name, ":check") {
@@ -196,7 +231,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 	// 13. Mismatch fault. Poll never honoured mismatch (it was dispatched before this step until Phase 14), and still does not.
 	if opAction == fault.ActionMismatch && res.Name != "poll" {
 		s.metrics.Fault("mismatch")
-		log.Printf("epp <- %s (mismatch)", res.Name)
+		s.logf("epp <- %s (mismatch)", res.Name)
 		now := s.clock.Now()
 		switch res.Name {
 		case "domain:create":
@@ -225,7 +260,7 @@ func (s *Server) serveStateful(conn net.Conn, engine *fault.FaultEngine, sess *s
 		return s.statefulPoll(conn, engine, sess, res)
 	}
 	// 14b. Body: store-backed object commands; others fall through to the stateless-style success (D-01).
-	log.Printf("epp <- %s", res.Name)
+	s.logf("epp <- %s", res.Name)
 	spec, handled := s.objectSpec(sess, res, []byte(xmlStr))
 	if !handled {
 		spec = result.Spec{Code: result.CodeSuccess}
@@ -282,7 +317,7 @@ func (s *Server) statefulLogin(conn net.Conn, engine *fault.FaultEngine, sess *s
 		if s.cfg.StrictServices {
 			return fail(result.CodeUnimplementedObjectService, u, "objURI not offered in greeting")
 		}
-		log.Printf("epp <- login clID=%s declares objURI %q not offered (not enforced)", l.ClID, u)
+		s.logf("epp <- login clID=%s declares objURI %q not offered (not enforced)", l.ClID, u)
 	}
 	for _, u := range l.ExtURIs { // the greeting offers the extensions in offeredExtURIs
 		if s.isOfferedExt(u) {
@@ -291,19 +326,26 @@ func (s *Server) statefulLogin(conn net.Conn, engine *fault.FaultEngine, sess *s
 		if s.cfg.StrictServices {
 			return fail(result.CodeUnimplementedObjectService, u, "extURI not offered in greeting")
 		}
-		log.Printf("epp <- login clID=%s declares extURI %q not offered (not enforced)", l.ClID, u)
+		s.logf("epp <- login clID=%s declares extURI %q not offered (not enforced)", l.ClID, u)
 	}
 	if !s.auth.check(l.ClID, l.PW) {
-		log.Printf("epp <- login clID=%s rejected", l.ClID)
+		s.logf("epp <- login clID=%s rejected", l.ClID)
 		return fail(result.CodeAuthenticationError, "login", "invalid clID or password")
 	}
 	if l.NewPW != "" {
 		s.auth.change(l.ClID, l.NewPW)
 	}
+	sess.canon = nil
+	if s.prof != nil && len(s.prof.ExtAliases()) > 0 {
+		sess.canon = s.canonExt
+	}
 	sess.login(l)
 	sess.reg = s.registryFor(l.ClID)
 	sess.gen = s.gen.Load()
-	log.Printf("epp <- login clID=%s", l.ClID)
+	if sess.rec != nil {
+		s.sessionLogin(sess.rec, l.ClID, sess.reg)
+	}
+	s.logf("epp <- login clID=%s", l.ClID)
 	s.metrics.Login(true)
 	return s.writeDirect(conn, s.buildResult(result.Spec{Code: result.CodeSuccess, ClTRID: res.ClTRID}))
 }
@@ -318,6 +360,7 @@ func (s *Server) pollSpec(sess *session, res command.Result) result.Spec {
 		if sess.reg != nil {
 			if m, n, ok := sess.reg.PollReq(sess.clID); ok {
 				spec.Code, spec.MsgQ, spec.ResData = result.CodeAckToDequeue, msgQFull(m, n), messageResData(m)
+				spec.Ext = m.Ext
 			}
 		}
 	case res.PollOp == "ack" && res.MsgID == "":
@@ -343,6 +386,32 @@ func (s *Server) pollSpec(sess *session, res command.Result) result.Spec {
 // statefulPoll writes the poll response.
 func (s *Server) statefulPoll(conn net.Conn, engine *fault.FaultEngine, sess *session, res command.Result) bool {
 	spec := s.pollSpec(sess, res)
-	log.Printf("epp <- poll %s", res.PollOp)
+	s.logf("epp <- poll %s", res.PollOp)
 	return s.writeOpResponse(conn, engine, s.buildSessionResult(sess, spec))
+}
+
+// serveProfileCommand answers a profile-specific command that has no command element (nic.at withdraw). It needs a
+// logged-in session, and under strict services the extension namespace declared at login.
+func (s *Server) serveProfileCommand(conn net.Conn, engine *fault.FaultEngine, sess *session, cmd profile.ProfileCmd) bool {
+	answer := func(spec result.Spec) bool {
+		spec.ClTRID = cmd.ClTRID
+		return s.writeOpResponse(conn, engine, s.buildSessionResult(sess, spec))
+	}
+	if !sess.loggedIn() {
+		return answer(result.Spec{Code: result.CodeUseError, Value: cmd.Name, Reason: "login required"})
+	}
+	if cmd.NS != "" && !sess.hasExtURI(cmd.NS) {
+		if s.cfg.StrictServices {
+			return answer(result.Spec{Code: result.CodeUnimplementedExtension, Value: cmd.NS, Reason: "extension not declared at login"})
+		}
+		s.logf("epp <- %s uses undeclared extURI %q (not enforced)", cmd.Name, cmd.NS)
+	}
+	if cmd.Reject != nil {
+		return answer(*cmd.Reject)
+	}
+	s.logf("epp <- %s", cmd.Name)
+	if err := cmd.Run(sess.reg, sess.clID); err != nil {
+		return answer(storeErrSpec(err))
+	}
+	return answer(result.Spec{Code: result.CodeSuccess})
 }

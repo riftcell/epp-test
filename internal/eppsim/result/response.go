@@ -74,8 +74,14 @@ func Build(s Spec) []byte {
 	b.WriteString(escape(msg))
 	b.WriteString(`</msg>`)
 	if s.Reason != "" {
-		b.WriteString(`<extValue><value>`)
-		b.WriteString(escape(capDetail(s.Value)))
+		// RFC 5730 requires an element child inside <value>. The offending text is kept inside an
+		// <epp:undef> element: the schema's value wildcard accepts it and it is not an object element.
+		b.WriteString(`<extValue><value xmlns:epp="urn:ietf:params:xml:ns:epp-1.0">`)
+		if v := capDetail(s.Value); v != "" {
+			b.WriteString(`<epp:undef>` + escape(v) + `</epp:undef>`)
+		} else {
+			b.WriteString(`<epp:undef/>`)
+		}
 		b.WriteString(`</value><reason>`)
 		b.WriteString(escape(capDetail(s.Reason)))
 		b.WriteString(`</reason></extValue>`)

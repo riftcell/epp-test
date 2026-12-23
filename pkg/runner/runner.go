@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -42,6 +43,10 @@ type Options struct {
 	// ResultName overrides ScenarioResult.Name in reports (e.g. "domain_lifecycle (sim)") so a scenario run
 	// against two servers produces distinct report entries.
 	ResultName string
+	// Clock moves the virtual clock for advance_clock steps. spec is a seed offset such as "+30d", "+1y" or "+36h"
+	// (the grammar of SimServer.AdvanceBy). nil makes advance_clock steps fail, so a lifecycle scenario never runs
+	// silently against a registry whose clock it cannot move.
+	Clock func(ctx context.Context, spec string) error
 }
 
 // RunScenarioWithOptions is RunScenario with Options; see RunScenario for the execution order.
@@ -78,9 +83,35 @@ func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, 
 	// Look up the registrar-specific override block (may be zero-value if not present).
 	ov := scenario.Overrides[reg.Name()]
 
+	// Apply the effective validate spec (override wins) to registrars that can validate.
+	var (
+		warnMu   sync.Mutex
+		warnings []string
+	)
+	spec := scenario.Validate
+	if ov.Validate != nil {
+		spec = ov.Validate
+	}
+	if v, ok := reg.(registrar.Validatable); ok && spec != nil {
+		restore := v.SetValidation(spec.Validation(), func(se *registrar.SchemaError) {
+			warnMu.Lock()
+			warnings = append(warnings, se.Error())
+			warnMu.Unlock()
+		})
+		t.Cleanup(restore)
+	}
+	takeWarnings := func() []string {
+		warnMu.Lock()
+		defer warnMu.Unlock()
+		w := warnings
+		warnings = nil
+		return w
+	}
+
 	ctx := context.Background()
 
 	for _, step := range scenario.Steps {
+		takeWarnings()
 		// Merge registrar-specific override params onto base step params (D-07).
 		params := step.Params
 		if params == nil {
@@ -105,9 +136,12 @@ func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, 
 		)
 
 		// Dispatch: wait_for_poll is handled specially; all other ops via opTable.
-		if step.Op == "wait_for_poll" {
+		switch step.Op {
+		case "wait_for_poll":
 			result, stepErr = execWaitForPoll(ctx, reg, params)
-		} else {
+		case "advance_clock":
+			result, stepErr = execAdvanceClock(ctx, o.Clock, params)
+		default:
 			fn, ok := opTable[step.Op]
 			if !ok {
 				stepErr = fmt.Errorf("unknown op %q", step.Op)
@@ -130,6 +164,8 @@ func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, 
 				Passed:  false,
 				Elapsed: elapsed,
 				Err:     errMsg(assertErr, stepErr),
+
+				Warnings: takeWarnings(),
 			})
 			// Append to collector before returning so the result is always recorded.
 			Append(ScenarioResult{
@@ -163,6 +199,8 @@ func RunScenarioWithOptions(t testing.TB, path string, reg registrar.Registrar, 
 			Op:      step.Op,
 			Passed:  true,
 			Elapsed: elapsed,
+
+			Warnings: takeWarnings(),
 		})
 	}
 

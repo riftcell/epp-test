@@ -74,3 +74,10 @@ func WriteFrame(w io.Writer, data []byte) error {
 	}
 	return nil
 }
+
+// Encode returns data prefixed with its EPP frame header, the same bytes WriteFrame emits.
+func Encode(data []byte) []byte {
+	out := make([]byte, eppHeaderLen, eppHeaderLen+len(data))
+	binary.BigEndian.PutUint32(out, uint32(len(data)+eppHeaderLen))
+	return append(out, data...)
+}

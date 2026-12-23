@@ -131,7 +131,7 @@
           <td>{{ .Op }}</td>
           <td><span class="badge {{ if .Passed }}pass{{ else }}fail{{ end }}">{{ if .Passed }}PASS{{ else }}FAIL{{ end }}</span></td>
           <td class="elapsed">{{ formatDuration .Elapsed }}</td>
-          <td class="step-err">{{ if .Err }}{{ .Err }}{{ end }}</td>
+          <td class="step-err">{{ if .Err }}{{ .Err }}{{ end }}{{ range .Warnings }}<div class="step-warn">warning: {{ . }}</div>{{ end }}</td>
         </tr>
         {{ end }}
       </tbody>

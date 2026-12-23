@@ -102,3 +102,53 @@ func TestLifecycleEventTimes(t *testing.T) {
 	assert.Equal(t, e, xd.DeleteAt)
 	assert.Equal(t, e, xd.UpDate)
 }
+
+// caseEquivScenario opens a verification case with 3d/4d deadlines on a registry with quarantine off.
+func caseEquivScenario(t *testing.T, report bool) *Registry {
+	t.Helper()
+	r := newReg(t, Options{TransferWindow: 5 * day, Seed: 3, Stream: 1, PollEvents: PollAll})
+	mustRegistrant(t, r, "regc1")
+	for i := 0; i < 3; i++ {
+		_, err := r.CreateDomain("reg-a", DomainCreate{Name: fmt.Sprintf("c%02d.com", i), Registrant: "regc1", AuthInfo: "pw"})
+		require.NoError(t, err)
+	}
+	for _, n := range []string{"c00.com", "c01.com"} {
+		_, err := r.OpenCase(n, CaseDeadline{After: 3 * day}, CaseDeadline{After: 4 * day})
+		require.NoError(t, err)
+	}
+	if report {
+		r.clock.Advance(4 * day) // held, not yet deleted
+		r.Settle()
+		require.NoError(t, r.ReportCase("c01.com"))
+	}
+	return r
+}
+
+func TestCaseEquivalence(t *testing.T) {
+	for _, report := range []bool{false, true} {
+		for seed := int64(0); seed < 25; seed++ {
+			total := 10 * day
+			if report {
+				total = 6 * day
+			}
+			steps := partition(rand.New(rand.NewSource(seed)), total)
+			a := caseEquivScenario(t, report)
+			a.clock.Advance(total)
+			a.Settle()
+			b := caseEquivScenario(t, report)
+			for _, s := range steps {
+				b.clock.Advance(s)
+				b.Settle()
+			}
+			assert.Equal(t, a.Snapshot(), b.Snapshot(), "report=%v seed %d", report, seed)
+			require.NoError(t, a.CheckInvariants())
+			require.NoError(t, b.CheckInvariants())
+			if !report {
+				assert.NotContains(t, a.domains, "c00.com")
+			} else {
+				assert.Contains(t, a.domains, "c01.com")
+				assert.NotContains(t, a.domains["c01.com"].Statuses, "serverHold")
+			}
+		}
+	}
+}

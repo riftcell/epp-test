@@ -286,3 +286,16 @@ func TestReleaseRCIsPrereleaseFlag(t *testing.T) {
 		t.Fatal("prerelease must be conditional on IS_RC = true")
 	}
 }
+
+func TestReleaseModuleTagRunsGuardFirst(t *testing.T) {
+	_, raw := loadWorkflow(t, "release.yml")
+	text := jobText(t, raw, "module-tag")
+	guard := strings.Index(text, "eppmock-tag-guard.sh")
+	tag := strings.Index(text, "git tag")
+	if guard < 0 || tag < 0 || guard > tag {
+		t.Fatalf("module-tag must run eppmock-tag-guard.sh before git tag (guard=%d tag=%d)", guard, tag)
+	}
+	if !strings.Contains(text, "::notice::") {
+		t.Fatal("module-tag skip must log a ::notice::")
+	}
+}

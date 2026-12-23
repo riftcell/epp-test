@@ -272,7 +272,21 @@ func TestPhase21Options(t *testing.T) {
 		{"exdate", []Option{WithExdateMode(ExdateAutoRenew)}, []string{"-exdate-mode", "autorenew"}},
 		{"lock", []Option{WithTransferLock(time.Hour)}, []string{"-transfer-lock", "1h0m0s"}},
 		{"contact", []Option{WithContactTransfer()}, []string{"-contact-transfer"}},
+		{"host attr", []Option{WithHostAttr()}, []string{"-host-attr"}},
+		{"restore mode", []Option{WithRestoreMode("request")}, []string{"-restore-mode", "request"}},
+		{"poll format", []Option{WithPollFormat("profile")}, []string{"-poll-format", "profile"}},
+		{"validate requests", []Option{WithValidateRequests("reject")}, []string{"-validate-requests", "reject"}},
+		{"xsd dir", []Option{WithXSDDir(".")}, []string{"-xsd-dir", "/etc/epp-mock/xsd"}},
+		{"validate responses", []Option{WithValidateResponses()}, []string{"-validate-responses"}},
+		{"validate replayed", []Option{WithValidateResponses(), WithValidateReplayedResponses()}, []string{"-validate-responses", "-validate-responses-include-replay"}},
 		{"poll", []Option{WithPollEvents(PollPurge, PollExpiry)}, []string{"-poll-events", "purge,expiry"}},
+		{"poll registry", []Option{WithPollEvents(PollRegistryLock, PollContactCleanup)}, []string{"-poll-events", "registry_lock,contact_cleanup"}},
+		{"poll pandata", []Option{WithPollEventPanData()}, []string{"-poll-event-pandata"}},
+		{"pending", []Option{WithPendingActions(PendingCreate, PendingTransfer)}, []string{"-pending-actions", "create,transfer"}},
+		{"cleanup interval", []Option{WithContactCleanupInterval(24 * time.Hour)}, []string{"-contact-cleanup-interval", "24h0m0s"}},
+		{"quarantine", []Option{WithQuarantine(960 * time.Hour)}, []string{"-quarantine", "960h0m0s"}},
+		{"quarantine none", []Option{WithQuarantine(GraceNone)}, []string{"-quarantine", "none"}},
+		{"cleanup none", []Option{WithContactCleanupInterval(GraceNone)}, []string{"-contact-cleanup-interval", "none"}},
 	}
 	for _, c := range cases {
 		o := build(c.opt...)
@@ -290,11 +304,19 @@ func TestPhase21Options(t *testing.T) {
 		}
 	}
 	for name, opt := range map[string][]Option{
-		"grace without rgp": {WithGrace(GracePeriods{})},
-		"negative grace":    {WithRGP(RGPPeriods{}), WithGrace(GracePeriods{Add: -1})},
-		"negative lock":     {WithTransferLock(-1)},
-		"bad exdate":        {WithExdateMode("bogus")},
-		"bad poll":          {WithPollEvents("bogus")},
+		"restore mode bogus":      {WithRestoreMode("bogus")},
+		"poll format bogus":       {WithPollFormat("bogus")},
+		"validate requests bogus": {WithValidateRequests("bogus")},
+		"replayed alone":          {WithValidateReplayedResponses()},
+		"xsd dir missing":         {WithXSDDir("/nonexistent-xsd-dir")},
+		"grace without rgp":       {WithGrace(GracePeriods{})},
+		"negative grace":          {WithRGP(RGPPeriods{}), WithGrace(GracePeriods{Add: -1})},
+		"negative lock":           {WithTransferLock(-1)},
+		"negative cleanup":        {WithContactCleanupInterval(-1)},
+		"negative quarantine":     {WithQuarantine(-1)},
+		"bad exdate":              {WithExdateMode("bogus")},
+		"bad poll":                {WithPollEvents("bogus")},
+		"bad pending":             {WithPendingActions("bogus")},
 	} {
 		if err := build(opt...).validateEPP(); err == nil {
 			t.Errorf("%s: want error", name)

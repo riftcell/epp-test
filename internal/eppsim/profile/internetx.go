@@ -2,7 +2,10 @@ package profile
 
 import (
 	"errors"
+	"fmt"
+	"net/netip"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -13,6 +16,9 @@ import (
 
 // internetx rule ids; each has an entry in data/internetx/ledger.yaml.
 const (
+	RuleInternetxVerificationNotify   = "internetx.verification.notify"
+	RuleInternetxPollVerification     = "internetx.poll.verification"
+	RuleInternetxTransferFoa3         = "internetx.transfer.foa3"
 	RuleInternetxFeeNamespace         = "internetx.fee.namespace"
 	RuleInternetxFeeCommands          = "internetx.fee.commands"
 	RuleInternetxFeeCurrency          = "internetx.fee.currency"
@@ -23,6 +29,8 @@ const (
 	RuleInternetxContactVoice         = "internetx.contact.voice.required"
 	RuleInternetxContactCC            = "internetx.contact.cc.format"
 	RuleInternetxContactEmail         = "internetx.contact.email.format"
+	RuleInternetxTransferExt          = "internetx.transfer.domaintransfer"
+	RuleInternetxTransferNack         = "internetx.transfer.nackreason"
 )
 
 // internetxHooks holds the internetx behaviour: fee-1.0 checks and the domainrobot contact extension.
@@ -233,4 +241,156 @@ func (h internetxHooks) PreContactUpdate(p *Profile, _ Env, frame []byte, in *st
 		return rej
 	}
 	return emailCheck(p, in.Chg.Email)
+}
+
+const transferExtLocal = "domaintransfer"
+
+// PreDomainTransfer reads the domainrobot payload of a transfer request (domaintransfer) or the reject reason
+// (domain/nackReason). Referenced objects are not looked up here; the store skips what cannot be applied.
+func (internetxHooks) PreDomainTransfer(p *Profile, _ Env, op string, frame []byte) (PreTransfer, *result.Spec) {
+	switch op {
+	case "request":
+		return transferPayload(p, frame)
+	case "reject":
+		var d command.DomainrobotDomain
+		if err := command.DecodeExtension(frame, "domain", command.NSDomainrobot, &d); err != nil {
+			if errors.Is(err, command.ErrNoPayload) {
+				return PreTransfer{}, nil
+			}
+			return PreTransfer{}, p.Reject(result.CodeSyntaxError, RuleInternetxTransferNack, "domainrobot:domain", "cannot decode domainrobot:domain")
+		}
+		if d.NackReason == nil {
+			return PreTransfer{}, nil
+		}
+		n, err := strconv.Atoi(*d.NackReason)
+		if err != nil || n < 1 || n > 6 {
+			return PreTransfer{}, p.Reject(result.CodeParamSyntax, RuleInternetxTransferNack, *d.NackReason, "nackReason must be 1 to 6")
+		}
+		p.Fire(RuleInternetxTransferNack)
+		return PreTransfer{NackReason: n}, nil
+	}
+	return PreTransfer{}, nil
+}
+
+func transferPayload(p *Profile, frame []byte) (PreTransfer, *result.Spec) {
+	var t command.DomainrobotTransfer
+	if err := command.DecodeExtension(frame, transferExtLocal, command.NSDomainrobot, &t); err != nil {
+		if errors.Is(err, command.ErrNoPayload) {
+			return PreTransfer{}, nil
+		}
+		return PreTransfer{}, p.Reject(result.CodeSyntaxError, RuleInternetxTransferExt, "domainrobot:domaintransfer", "cannot decode domainrobot:domaintransfer")
+	}
+	shape := func(v, why string) (PreTransfer, *result.Spec) {
+		return PreTransfer{}, p.Reject(result.CodeSyntaxError, RuleInternetxTransferExt, v, why)
+	}
+	syntax := func(v, why string) (PreTransfer, *result.Spec) {
+		return PreTransfer{}, p.Reject(result.CodeParamSyntax, RuleInternetxTransferExt, v, why)
+	}
+	switch {
+	case t.Text != "":
+		return shape(t.Text, "domaintransfer has character data where a child element is expected")
+	case len(t.Extra) > 0:
+		return shape(t.Extra[0].XMLName.Local, "unexpected element in domaintransfer; allowed: ns, registrant, contact, nsEntry")
+	case len(t.NS) > 1:
+		return shape("domainrobot:ns", "domaintransfer allows one ns")
+	case len(t.Registrant) > 1:
+		return shape("domainrobot:registrant", "domaintransfer allows one registrant")
+	}
+	ext := &store.TransferExt{NSEntry: t.NSEntry}
+	if len(t.NS) == 1 {
+		ns := t.NS[0]
+		for _, h := range ns.HostObj {
+			n, err := store.NormalizeName(h)
+			if err != nil {
+				return syntax(h, "invalid host name")
+			}
+			ext.NS = append(ext.NS, n)
+		}
+		for _, a := range ns.HostAttr {
+			if _, err := store.NormalizeName(a.HostName); err != nil {
+				return syntax(a.HostName, "invalid host name")
+			}
+			in := store.HostAttrInput{Name: a.HostName}
+			for _, ad := range a.HostAddr {
+				ip, err := netip.ParseAddr(ad.Value)
+				if err != nil || (ad.IP == "v6") != ip.Is6() {
+					return syntax(ad.Value, "invalid host address")
+				}
+				in.Addrs = append(in.Addrs, store.HostAddrInput{IP: ad.IP, Value: ad.Value})
+			}
+			ext.NSAttr = append(ext.NSAttr, in)
+		}
+		if len(ext.NS) > 0 && len(ext.NSAttr) > 0 {
+			return syntax("domainrobot:ns", "hostObj and hostAttr cannot be mixed")
+		}
+	}
+	if len(t.Registrant) == 1 {
+		if l := len(t.Registrant[0]); l < 3 || l > 16 {
+			return syntax(t.Registrant[0], "registrant must be 3 to 16 characters")
+		}
+		ext.Registrant = t.Registrant[0]
+	}
+	for _, c := range t.Contact {
+		if c.Type != "admin" && c.Type != "billing" && c.Type != "tech" {
+			return syntax(c.Type, "contact type must be admin, billing or tech")
+		}
+		if l := len(c.ID); l < 3 || l > 16 {
+			return syntax(c.ID, "contact id must be 3 to 16 characters")
+		}
+		ext.Contacts = append(ext.Contacts, store.DomainContact{Type: c.Type, ID: c.ID})
+	}
+	for _, e := range t.NSEntry {
+		if e == "" {
+			return syntax("domainrobot:nsEntry", "nsEntry must not be empty")
+		}
+	}
+	p.Fire(RuleInternetxTransferExt)
+	return PreTransfer{Ext: ext}, nil
+}
+
+// CasePayload renders the domainrobot:caseVerificationNotify extension of a verification case poll message.
+// The domain element lists deletionDate before deactivationDate, the order the schema requires.
+func (internetxHooks) CasePayload(p *Profile, ev store.PollEventData) (store.PollPayload, bool) {
+	switch ev.Class {
+	case "verification_open", "verification_hold", "verification_close", "verification_delete":
+	default:
+		return store.PollPayload{}, false
+	}
+	p.Fire(RuleInternetxVerificationNotify)
+	p.Fire(RuleInternetxPollVerification)
+	const layout = "2006-01-02T15:04:05Z"
+	var b strings.Builder
+	b.WriteString(`<domainrobot:caseVerificationNotify xmlns:domainrobot="` + command.NSDomainrobot + `"><domainrobot:domain>`)
+	b.WriteString(`<domainrobot:name>` + esc(ev.Domain) + `</domainrobot:name>`)
+	if !ev.Delete.IsZero() {
+		b.WriteString(`<domainrobot:deletionDate>` + ev.Delete.UTC().Format(layout) + `</domainrobot:deletionDate>`)
+	}
+	if !ev.Deactivate.IsZero() {
+		b.WriteString(`<domainrobot:deactivationDate>` + ev.Deactivate.UTC().Format(layout) + `</domainrobot:deactivationDate>`)
+	}
+	b.WriteString(`</domainrobot:domain><domainrobot:providerName>EPP Mock</domainrobot:providerName></domainrobot:caseVerificationNotify>`)
+	return store.PollPayload{Ext: b.String()}, true
+}
+
+// PollFormat renders the profile poll format: a transfer request gets domainrobot:foa3Notify, every other mapped
+// class a minimal domainrobot:job. RFC resData is kept. Verification classes are left to CasePayload.
+func (internetxHooks) PollFormat(p *Profile, ev store.PollEventData) (store.PollPayload, bool) {
+	if p.data.PollFormat == nil || !slices.Contains(p.data.PollFormat.Mapped, ev.Class) {
+		return store.PollPayload{}, false
+	}
+	const layout = "2006-01-02T15:04:05Z"
+	if ev.Class == "domain_transfer" && ev.Transfer != nil && ev.Transfer.Status == store.TrPending {
+		p.Fire(RuleInternetxTransferFoa3)
+		var b strings.Builder
+		b.WriteString(`<domainrobot:foa3Notify xmlns:domainrobot="` + command.NSDomainrobot + `">`)
+		b.WriteString(`<domainrobot:domain>` + esc(ev.Transfer.Name) + `</domainrobot:domain>`)
+		b.WriteString(`<domainrobot:providerName>EPP Mock</domainrobot:providerName>`)
+		if !ev.Transfer.ReDate.IsZero() {
+			b.WriteString(`<domainrobot:transferStart>` + ev.Transfer.ReDate.UTC().Format(layout) + `</domainrobot:transferStart>`)
+		}
+		b.WriteString(`<domainrobot:gainingRegistrar>` + esc(ev.Transfer.ReID) + `</domainrobot:gainingRegistrar></domainrobot:foa3Notify>`)
+		return store.PollPayload{Ext: b.String()}, true
+	}
+	id := fmt.Sprintf("EVT-%s-%s-%d", ev.Class, ev.Domain, ev.At.Unix())
+	return store.PollPayload{Ext: `<domainrobot:job xmlns:domainrobot="` + command.NSDomainrobot + `"><domainrobot:svTRID>` + esc(id) + `</domainrobot:svTRID></domainrobot:job>`}, true
 }

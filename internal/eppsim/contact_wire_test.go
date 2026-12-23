@@ -41,7 +41,7 @@ func TestContactLifecycle(t *testing.T) {
 	assert.Contains(t, roundTrip(t, c, objCmd("contact", "delete", `<contact:id>CID-1</contact:id>`, "X-1")), `code="1000"`)
 	got = roundTrip(t, c, contactInfo("CID-1", "", "I-4"))
 	assert.Contains(t, got, `code="2303"`)
-	assert.Contains(t, got, `<value>CID-1</value>`)
+	assert.Contains(t, got, `<epp:undef>CID-1</epp:undef>`)
 	assert.Contains(t, roundTrip(t, c, contactCheck("CID-1", "K-3")), `avail="1"`)
 }
 
@@ -50,7 +50,7 @@ func TestContactValidationWire(t *testing.T) {
 
 	got := roundTrip(t, c, objCmd("contact", "create", `<contact:id>CID-2</contact:id><contact:postalInfo type="int"><contact:name>J</contact:name><contact:addr><contact:city>B</contact:city><contact:cc>DE</contact:cc></contact:addr></contact:postalInfo>`, "V-1"))
 	assert.Contains(t, got, `code="2003"`)
-	assert.Contains(t, got, `<value>contact:email</value>`)
+	assert.Contains(t, got, `<epp:undef>contact:email</epp:undef>`)
 
 	bad := func(old, repl string) string {
 		return objCmd("contact", "create", replaceOnce(validContactBody("CID-3"), old, repl), "V")

@@ -1,0 +1,82 @@
+# Second step of the two-step eppmock tag. The root release tag (release.yml) skips the
+# module tag while testcontainers/eppmock/go.mod still has a replace for the root module.
+# After the follow-up PR drops the replace and merges to main, dispatch this workflow:
+#   gh workflow run eppmock-tag.yml --ref main
+# It tags testcontainers/eppmock/v<ModuleVersion> only from the main tip, after the guard
+# passes and the module builds as a consumer would see it. See RELEASING.md.
+name: eppmock-tag
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eppmock-tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: testcontainers/eppmock/go.mod
+          cache: false
+      - name: Require main tip
+        run: |
+          git fetch --no-tags origin main
+          [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || { echo "HEAD is not the tip of origin/main"; exit 1; }
+      - name: Release info
+        run: |
+          info=$(scripts/release-info.sh "v$(cat VERSION)")
+          printf '%s\n' "$info"
+          {
+            echo "MOD_TAG=$(printf '%s\n' "$info" | sed -n 's/^module_tag=//p' | head -n 1)"
+            echo "MODULE_VERSION=$(printf '%s\n' "$info" | sed -n 's/^module_version=//p' | head -n 1)"
+          } >> "$GITHUB_ENV"
+      - name: Guard
+        run: scripts/eppmock-tag-guard.sh
+      - name: Build as a consumer
+        working-directory: testcontainers/eppmock
+        env:
+          GOWORK: "off"
+          GOFLAGS: -mod=readonly
+        run: |
+          # The Go proxy can lag a few minutes behind a fresh root tag.
+          for attempt in 1 2 3 4 5 6 7 8 9 10; do
+            if go build ./... && go vet ./...; then
+              exit 0
+            fi
+            echo "build attempt $attempt failed; retrying in 30s"
+            sleep 30
+          done
+          echo "module does not build against the published root"
+          exit 1
+      - name: Push module tag
+        run: |
+          sha=$(git rev-parse HEAD)
+          existing=$(git ls-remote --tags origin "refs/tags/$MOD_TAG^{}" | cut -f1)
+          if [ -z "$existing" ]; then
+            existing=$(git ls-remote --tags origin "refs/tags/$MOD_TAG" | cut -f1)
+          fi
+          if [ -n "$existing" ]; then
+            if [ "$existing" != "$sha" ]; then
+              echo "module tag $MOD_TAG exists at $existing, not $sha"
+              exit 1
+            fi
+            echo "::notice::module tag $MOD_TAG already at $sha"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$MOD_TAG" -m "testcontainers/eppmock v$MODULE_VERSION" "$sha"
+          git push origin "$MOD_TAG"

@@ -15,20 +15,31 @@ package eppsim
 import (
 	"bytes"
 	"net"
+	"time"
 
 	"github.com/riftcell/epp-test/internal/eppsim/command"
+	"github.com/riftcell/epp-test/internal/eppxsd"
+	"github.com/riftcell/epp-test/pkg/fault"
 )
 
 // obsConn carries the per-connection command label.
 type obsConn struct {
 	net.Conn
 	label string
+	start time.Time        // when the frame being served was fully read (latency start)
+	split *fault.SplitSpec // split_writes spec for outgoing frames; nil when off
+
+	// Response self-check state, owned by the handleConn goroutine like label.
+	src            respSrc        // origin of the response being written
+	reqSchemaValid bool           // schema validity of the request being served
+	reqRes         *eppxsd.Result // memoised request validation for the frame being served; nil when not run
 }
 
 // setLabel records the label for the frame about to be served; no-op on a bare conn.
-func setLabel(conn net.Conn, name string) {
+func setLabel(conn net.Conn, name string, start time.Time) {
 	if oc, ok := conn.(*obsConn); ok {
 		oc.label = commandLabel(name)
+		oc.start = start
 	}
 }
 

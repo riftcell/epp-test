@@ -14,7 +14,7 @@
 //
 // This is a separate Go module so the root module carries no Docker
 // dependencies. Release tags for this module are prefixed
-// testcontainers/eppmock/vX.Y.Z; the current release is v0.3.0.
+// testcontainers/eppmock/vX.Y.Z; the current release is v0.4.0.
 //
 // # Options
 //
@@ -47,6 +47,14 @@
 // This option needs an image of version 1.4.0 or newer:
 //
 //   - WithRecord starts the server's self-tap recording; see "Recording".
+//
+// These options need an image of version 1.5.0 or newer:
+//
+//   - WithFaultProfileYAML sets an inline fault profile (EPP only).
+//   - WithSeedYAML sets inline seed YAML (EPP only); it excludes WithSeed and WithSeedBytes.
+//   - WithSplitWrites writes each response in chunks (EPP and RRI).
+//   - WithMalformedFrame corrupts responses (EPP and RRI); on EPP it conflicts with WithFaultProfileYAML.
+//   - WithTLSFiles serves a fixed certificate and key (EPP only); it conflicts with WithSAN.
 //
 // A stateful server with a seed, reset between tests:
 //
@@ -117,6 +125,24 @@
 //		t.Fatal(err)
 //	}
 //
+// # Fault and CA helpers
+//
+// These helpers need WithAdmin and an image of version 1.5.0 or newer (since
+// v1.5.0):
+//
+//   - Faults returns the fault profile in effect.
+//   - SetFaults and SetFaultsYAML replace it; connections opened afterwards use
+//     the new profile and Reset does not clear it.
+//   - ClearFaults removes it.
+//   - CA returns the PEM of the CA that signed the generated server
+//     certificate, and CAPool returns it as a *x509.CertPool for
+//     tls.Config.RootCAs. Both fail with the server's 404 message when
+//     WithTLSFiles is used, because a fixed pair has no generated CA.
+//
+// They call the standard-library client in
+// github.com/riftcell/epp-test/pkg/mock/admin, which you can also use directly
+// against any running mock-epp-server.
+//
 // # Recording
 //
 // WithRecord(RecordRedact(...)) starts the server's self-tap into a writable
@@ -130,7 +156,7 @@
 //
 // # Image version
 //
-// DefaultImage is pinned to riftcell/epp-mock:v1.4.0. Options read the
+// DefaultImage is pinned to riftcell/epp-mock:v1.5.0. Options read the
 // org.opencontainers.image.version label of the image and fail with
 // ErrImageTooOld when the label is missing or older than the option's minimum,
 // naming the option, the required version and the version found. Prerelease
@@ -141,7 +167,7 @@
 // An option is gated at the first release whose server understands the flag,
 // env var, admin endpoint or feature it uses. Options for things that exist in
 // v1.3.0 stay at 1.3.0; anything first shipped in v1.4 needs 1.4.0 and returns
-// ErrImageTooOld against older images. DefaultImage v1.4.0 supports WithRecord;
+// ErrImageTooOld against older images. DefaultImage v1.5.0 supports WithRecord;
 // image v1.3.0 and older still return ErrImageTooOld for it.
 //
 // # WithEnv and conflicts

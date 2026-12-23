@@ -10,9 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	nbioxml "github.com/nbio/xml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	nbioxml "github.com/riftcell/epp-test/internal/xmlns"
 
 	"github.com/riftcell/epp-test/pkg/config"
 	"github.com/riftcell/epp-test/pkg/registrar"
