@@ -4,12 +4,9 @@ go 1.26.12
 
 require (
 	github.com/DENICeG/go-rriclient v1.26.0
-	github.com/riftcell/epp-test v1.4.0
+	github.com/riftcell/epp-test v1.5.0
 	github.com/testcontainers/testcontainers-go v0.45.0
 )
-
-// development only: drop this and require the root tag that ships pkg/mock/admin before tagging eppmock
-replace github.com/riftcell/epp-test => ../..
 
 require (
 	dario.cat/mergo v1.0.2 // indirect
